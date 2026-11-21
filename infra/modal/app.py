@@ -1,0 +1,386 @@
+"""The Modal_App `revenant-recon`: a GPU function that trains a splat (Requirements 9.6, 9.7, 10.1-10.7, 11.2)
+and a CPU function that runs the clean and check steps next to it on the volume.
+
+The Spend_Gate comes first: without REVENANT_APPROVED_SPEND=1 this module raises
+SpendNotApproved before `import modal`, so no image, volume or function is defined. Inside a
+Modal container MODAL_IS_REMOTE=1 skips the check, because the Owner's variable does not exist
+there. Never import, run or deploy this module without the Owner's approval for that run.
+
+The image is built on first use by `app.run()` (from infra.modal.client) and cached by Modal.
+Splat writing and scene reading come from `pipeline/`. Clean and check run here too (owner's
+decision of 2026-11-20: heavy work stays off the 8 GB Mac), through `pipeline.child`, unchanged.
+"""
+
+import json
+import os
+import re
+import shutil
+from pathlib import Path, PurePosixPath
+
+from pipeline.spend_gate import require_approved
+
+if os.environ.get("MODAL_IS_REMOTE") != "1":
+    require_approved(os.environ)  # raises SpendNotApproved before `import modal`
+import modal  # noqa: E402
+
+from infra.modal.pins import (  # noqa: E402
+    APP_NAME,
+    APT_PACKAGES,
+    APT_SNAPSHOT,
+    BASE_IMAGE,
+    BASE_IMAGE_DIGEST,
+    BUILD_ENV,
+    GSPLAT_SDIST_SHA256,
+    GSPLAT_VERSION,
+    PYTHON,
+    TRAIN_REQUIREMENTS,
+    VOLUME_MOUNT,
+    VOLUME_NAME,
+)
+from pipeline.paths import volume_run_dir  # noqa: E402
+
+_REPO = Path(__file__).resolve().parents[2]  # read lazily, only when Modal builds the image
+
+train_image = (
+    modal.Image.from_registry(f"{BASE_IMAGE}@{BASE_IMAGE_DIGEST}", add_python=PYTHON)
+    .run_commands(  # apt from a fixed snapshot: transitive packages are fixed too
+        # jammy-updates and jammy-security too: the base image's libc6 comes from them, and
+        # libc6-dev in the release pocket pins an older libc6 that apt cannot downgrade to.
+        f"printf 'deb https://snapshot.ubuntu.com/ubuntu/{APT_SNAPSHOT} %s main\\n'"
+        " jammy jammy-updates jammy-security > /etc/apt/sources.list",
+        "apt-get update && apt-get install -y --no-install-recommends " + " ".join(APT_PACKAGES),
+        "gcc --version && g++ --version",
+    )
+    .pip_install_from_requirements(str(_REPO / TRAIN_REQUIREMENTS))  # hash-checking mode: every line has a hash
+    .run_commands(
+        f"printf 'gsplat=={GSPLAT_VERSION} --hash=sha256:{GSPLAT_SDIST_SHA256}\\n' > /tmp/gsplat.txt",
+        "pip install --no-build-isolation --no-deps --no-binary gsplat --require-hashes -r /tmp/gsplat.txt",
+        env=BUILD_ENV,
+    )
+    .run_commands(  # fail the build, never a job
+        "python -c \"import gsplat, gsplat.csrc as c; assert gsplat.__version__ == '1.5.3'; print(c.__file__)\"",
+        "test \"$(cuobjdump --list-elf $(python -c 'import gsplat.csrc as c; print(c.__file__)')"
+        " | grep -o 'sm_[0-9]*' | sort -u | tr '\\n' ' ')\" = 'sm_80 sm_86 sm_89 sm_90 '",
+    )
+    .add_local_python_source("pipeline", "infra")  # last: Modal adds local sources at container start
+)
+
+# Clean and check need numpy, scipy and Pillow only: a small CPU image, versions as in pyproject.toml.
+post_image = (
+    modal.Image.debian_slim(python_version=PYTHON)
+    .pip_install("numpy==2.2.6", "scipy==1.15.3", "pillow==12.3.0")
+    .add_local_python_source("pipeline", "infra")
+)
+
+# Frames, cameras and registration: ffmpeg and COLMAP 4.2.1 (CPU build, same version as the Mac's
+# Homebrew COLMAP) from conda-forge, pinned to the build looked up on 2026-11-20 at
+# https://api.anaconda.org/package/conda-forge/colmap/files (linux-64, cpu_gpl_h68f24ef_409). The
+# cpu_lgpl_hedcd52a_9 build died with "Illegal instruction" in the image builder; this build ran
+# `colmap -h` fine in Modal containers (AVX2, no AVX-512) on 2026-11-20. COLMAP is not run at build
+# time: the pipeline checks its version before every solve.
+cameras_image = (
+    modal.Image.micromamba(python_version=PYTHON)
+    .micromamba_install("colmap=4.2.1=cpu_gpl_h68f24ef_409", "ffmpeg=9.0.2", "pip=25.3", channels=["conda-forge"])
+    .pip_install("numpy==2.2.6", "scipy==1.15.3", "pillow==12.3.0")
+    .run_commands("ffmpeg -version | head -1")
+    .add_local_python_source("pipeline", "infra")
+)
+
+app = modal.App(APP_NAME)
+runs_volume = modal.Volume.from_name(VOLUME_NAME, create_if_missing=True)
+
+
+@app.function(
+    image=train_image,
+    gpu="H100",
+    volumes={VOLUME_MOUNT: runs_volume},
+    timeout=3600,
+    retries=0,
+    max_containers=1,
+    cpu=4.0,
+    memory=32768,
+)
+def train(commit_name: str, run_id: str, settings: dict) -> dict:
+    """Validates both ids, reloads the volume, trains runs/<commit>/<run_id>/scene, writes
+    splat/trained.ply and train.json there, commits the volume and returns
+    {"sha256", "report", "volume_path"}."""
+    from infra.modal import trainer  # torch and gsplat load inside the trainer's functions
+    from pipeline.fsutil import atomic_write_json, sha256_file
+    from pipeline.scene import read_scene
+
+    relative: PurePosixPath = volume_run_dir(commit_name, run_id)  # ValueError on a bad id
+    runs_volume.reload()
+    run_dir = Path(VOLUME_MOUNT) / relative
+    scene_dir = run_dir / "scene"
+    out_ply = run_dir / "splat" / "trained.ply"
+    out_ply.parent.mkdir(parents=True, exist_ok=True)
+
+    def log(line: str) -> None:
+        print(line, flush=True)
+
+    plan = trainer.make_plan(dict(settings), read_scene(scene_dir))
+    report = dict(trainer.train_scene(scene_dir, out_ply, plan, log))
+    # Plain JSON types only: torch values (TorchVersion, tensors) cannot be unpickled on the Mac,
+    # which has no torch (found on run 20261120-130930-993221 after a finished training).
+    report = json.loads(json.dumps(report, default=str))
+    sha256 = sha256_file(out_ply)
+    report["sha256"] = sha256
+    atomic_write_json(run_dir / "train.json", report)
+    runs_volume.commit()
+    return {"sha256": sha256, "report": report, "volume_path": str(relative)}
+
+
+@app.function(image=post_image, volumes={VOLUME_MOUNT: runs_volume}, timeout=1800, retries=0, cpu=2.0, memory=4096)
+def child_step(commit_name: str, run_id: str, step: str) -> dict:
+    """Runs `pipeline.child` clean or check on runs/<commit>/<run_id> and commits the volume.
+    Returns {"exit_code", "report"} with the Step_Report the child wrote (None if it wrote none)."""
+    from pipeline import child
+
+    if step not in ("clean", "check"):
+        raise ValueError(f"step must be clean or check, got {step!r}")
+    run_dir = Path(VOLUME_MOUNT) / volume_run_dir(commit_name, run_id)
+    runs_volume.reload()
+    code = child.main([step, str(run_dir)])
+    report_path = run_dir / "reports" / f"{step}.json"
+    report = json.loads(report_path.read_text()) if report_path.is_file() else None
+    runs_volume.commit()
+    return {"exit_code": int(code), "report": report}
+
+
+_SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def _copy_tree(src: Path, dst: Path, skip: tuple[str, ...] = ()) -> None:
+    for path in sorted(src.rglob("*")):
+        rel = path.relative_to(src)
+        if path.is_file() and not any(rel.as_posix().startswith(p) for p in skip):
+            (dst / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, dst / rel)
+
+
+@app.function(image=cameras_image, volumes={VOLUME_MOUNT: runs_volume}, timeout=3600, retries=0, cpu=8.0, memory=16384)
+def cameras_step(commit_name: str, job_id: str, video_name: str) -> dict:
+    """Probe, frames and cameras (`run_commit --until cameras`) for the video uploaded to
+    runs/<commit>/<job>/video/<name>. Works on local disk, then copies the Run_Folder (without
+    the COLMAP database) to runs/<commit>/<job>/outputs/<commit>/. Returns the run outcome."""
+    from pipeline.run import RunRequest, run_commit
+    from pipeline.settings import Settings
+    from pipeline.tools import ColmapCli, FfmpegDecoder, FfprobeTool, SubprocessChildRunner, Tools
+
+    if not _SAFE_NAME.fullmatch(video_name):
+        raise ValueError(f"bad video name {video_name!r}")
+    job_dir = Path(VOLUME_MOUNT) / volume_run_dir(commit_name, job_id)
+    runs_volume.reload()
+    work = Path("/tmp/work")
+    shutil.rmtree(work, ignore_errors=True)
+    (work / "video").mkdir(parents=True)
+    video = work / "video" / video_name
+    shutil.copy2(job_dir / "video" / video_name, video)
+
+    def no_modal() -> object:
+        raise RuntimeError("cameras_step never trains")
+
+    tools = Tools(FfprobeTool(), FfmpegDecoder(), ColmapCli(), no_modal, SubprocessChildRunner())
+    req = RunRequest(video=video, video_arg=video_name, commit_name=commit_name, until="cameras")
+    outcome = run_commit(req, outputs_root=work / "outputs", tools=tools, settings=Settings(), env={})
+    out_dir = job_dir / "outputs" / commit_name
+    shutil.rmtree(out_dir, ignore_errors=True)
+    _copy_tree(work / "outputs" / commit_name, out_dir, skip=("colmap/database.db",))
+    runs_volume.commit()
+    return {"exit_code": outcome.exit_code, "stdout": list(outcome.stdout), "stderr": list(outcome.stderr)}
+
+
+@app.function(image=cameras_image, volumes={VOLUME_MOUNT: runs_volume}, timeout=3600, retries=0, cpu=8.0, memory=16384)
+def register_step(newer: str, job_id: str) -> dict:
+    """Joint COLMAP solve of runs/<newer>/<job>/input/{older,newer}/{match,solved}; writes
+    registration.json and, when the commits line up, placed/scene: the newer commit's frames
+    (input/newer/frames) with the joint solve's poses in the older frame (pipeline/place.py)."""
+    import numpy as np
+
+    from pipeline.fsutil import atomic_write_json
+    from pipeline.place import place_newer
+    from pipeline.register import Sim3, register_commits
+    from pipeline.settings import Settings
+    from pipeline.tools import ColmapCli
+
+    job_dir = Path(VOLUME_MOUNT) / volume_run_dir(newer, job_id)
+    runs_volume.reload()
+    work = Path("/tmp/reg")
+    local = Path("/tmp/reg-in")
+    shutil.rmtree(local, ignore_errors=True)
+    _copy_tree(job_dir / "input", local)
+    s = Settings()
+    colmap = ColmapCli()
+    result = register_commits(
+        work,
+        local / "older/match",
+        local / "older/solved",
+        local / "newer/match",
+        local / "newer/solved",
+        colmap,
+        s.cameras,
+        s.register,
+    )
+    shutil.rmtree(job_dir / "placed", ignore_errors=True)
+    if result.get("ok") and result.get("model_folder"):
+        scene = Path("/tmp/placed/scene")
+        result["placed"] = place_newer(
+            work / "sparse" / result["model_folder"],
+            local / "newer/frames",
+            Path("/tmp/place-work"),
+            scene,
+            Sim3.from_matrix(np.array(result["joint_to_older"])),
+            colmap,
+            s.cameras.tie_points,
+            s.register.tool_timeout_s,
+        )
+        _copy_tree(scene, job_dir / "placed" / "scene")
+    _copy_tree(work / "logs", job_dir / "logs")
+    _copy_tree(work / "sparse", job_dir / "sparse")
+    atomic_write_json(job_dir / "registration.json", result)
+    runs_volume.commit()
+    return result
+
+
+@app.function(
+    image=train_image,
+    gpu="H100",
+    volumes={VOLUME_MOUNT: runs_volume},
+    timeout=3600,
+    retries=0,
+    max_containers=1,
+    cpu=4.0,
+    memory=32768,
+)
+def train_placed(newer: str, job_id: str, settings: dict) -> dict:
+    """Trains runs/<newer>/<job>/placed/scene (the newer commit in the older frame) into
+    placed/trained.ply with the commit's own train settings. Returns the train report."""
+    from infra.modal import trainer
+    from pipeline.fsutil import atomic_write_json, sha256_file
+    from pipeline.scene import read_scene
+
+    job_dir = Path(VOLUME_MOUNT) / volume_run_dir(newer, job_id)
+    runs_volume.reload()
+    scene_dir = job_dir / "placed" / "scene"
+    out_ply = job_dir / "placed" / "trained.ply"
+    plan = trainer.make_plan(dict(settings), read_scene(scene_dir))
+    report = dict(trainer.train_scene(scene_dir, out_ply, plan, lambda line: print(line, flush=True)))
+    report = json.loads(json.dumps(report, default=str))
+    report["sha256"] = sha256_file(out_ply)
+    atomic_write_json(job_dir / "placed" / "train.json", report)
+    runs_volume.commit()
+    return report
+
+
+@app.function(
+    image=train_image,
+    gpu="A10",
+    volumes={VOLUME_MOUNT: runs_volume},
+    timeout=900,
+    retries=0,
+    max_containers=1,
+    cpu=4.0,
+    memory=32768,
+)
+def render_views(older: str, older_run: str, newer: str, job_id: str, count: int = 6) -> dict:
+    """For checking a diff by eye: from `count` of the older commit's cameras, spread over its
+    video, a 2 x 2 sheet (its photo, older_shown.ply, newer_aligned.ply, diff.ply) as PNG bytes."""
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    from infra.modal.render import gsplat_renderer
+    from pipeline.scene import read_scene
+    from pipeline.splat_ply import read_splat
+
+    vol = Path(VOLUME_MOUNT)
+    old_dir = vol / volume_run_dir(older, older_run)
+    job_dir = vol / volume_run_dir(newer, job_id)
+    runs_volume.reload()
+    scene = read_scene(old_dir / "scene")
+    names = ("older_shown.ply", "newer_aligned.ply", "diff.ply")
+    renders = {n: gsplat_renderer(read_splat(job_dir / n)) for n in names if (job_dir / n).is_file()}
+    picks = np.linspace(0, len(scene.names) - 1, max(1, count)).round().astype(int)
+    out = {}
+    for i in sorted(set(picks.tolist())):
+        w2c, k = np.asarray(scene.world_to_cam[i]), np.asarray(scene.K[i], dtype=np.float64).copy()
+        f = min(1.0, 800 / max(int(scene.sizes[i, 0]), int(scene.sizes[i, 1])))
+        k[:2] *= f
+        w, h = max(1, round(int(scene.sizes[i, 0]) * f)), max(1, round(int(scene.sizes[i, 1]) * f))
+        tiles = [np.asarray(Image.open(scene.image_paths[i]).convert("RGB").resize((w, h)))]
+        for n in names:
+            rgb = renders[n](w2c, k, w, h)[0] if n in renders else np.zeros((h, w, 3))
+            tiles.append((np.clip(rgb, 0, 1) * 255).astype(np.uint8))
+        sheet = np.concatenate([np.concatenate(tiles[:2], axis=1), np.concatenate(tiles[2:], axis=1)], axis=0)
+        buf = io.BytesIO()
+        Image.fromarray(sheet).save(buf, format="PNG")
+        out[scene.names[i].rsplit(".", 1)[0] + ".png"] = buf.getvalue()
+    return out
+
+
+@app.function(image=post_image, volumes={VOLUME_MOUNT: runs_volume}, timeout=1800, retries=0, cpu=4.0, memory=16384)
+def clean_placed(newer: str, job_id: str) -> dict:
+    """The commit cleanup (pipeline/cleanup.py) of placed/trained.ply into placed/clean.ply."""
+    import dataclasses
+
+    from pipeline.cleanup import clean_splat
+    from pipeline.fsutil import atomic_write_json
+    from pipeline.settings import Settings
+    from pipeline.tools import scipy_kdtree
+
+    job_dir = Path(VOLUME_MOUNT) / volume_run_dir(newer, job_id)
+    runs_volume.reload()
+    placed = job_dir / "placed"
+    counts = dataclasses.asdict(
+        clean_splat(placed / "trained.ply", placed / "clean.ply", Settings().clean, scipy_kdtree)
+    )
+    atomic_write_json(placed / "clean.json", counts)
+    runs_volume.commit()
+    return counts
+
+
+@app.function(
+    image=train_image,
+    gpu="A10",
+    volumes={VOLUME_MOUNT: runs_volume},
+    timeout=2700,
+    retries=0,
+    max_containers=1,
+    cpu=8.0,
+    memory=32768,
+)
+def diff_step(older: str, older_run: str, newer: str, job_id: str) -> dict:
+    """Diff of the older commit's clean.ply and the placed newer splat (placed/clean.ply), both
+    in the older frame; writes diff.json, and diff.ply, newer_aligned.ply and older_shown.ply
+    into the job folder."""
+    from infra.modal.render import gsplat_renderer
+    from pipeline.diff import diff_commits
+    from pipeline.fsutil import atomic_write_json
+    from pipeline.scene import read_scene
+    from pipeline.settings import Settings
+    from pipeline.splat_ply import read_splat, write_splat
+
+    vol = Path(VOLUME_MOUNT)
+    old_dir = vol / volume_run_dir(older, older_run)
+    job_dir = vol / volume_run_dir(newer, job_id)
+    runs_volume.reload()
+    for name in ("diff.ply", "newer_aligned.ply", "older_shown.ply"):
+        (job_dir / name).unlink(missing_ok=True)
+    result = diff_commits(
+        read_splat(old_dir / "splat/clean.ply"),
+        read_splat(job_dir / "placed/clean.ply"),
+        read_scene(old_dir / "scene"),
+        read_scene(job_dir / "placed/scene"),
+        gsplat_renderer,
+        Settings().diff,
+        lambda line: print(line, flush=True),
+    )
+    write_splat(job_dir / "newer_aligned.ply", result.newer_aligned)
+    write_splat(job_dir / "older_shown.ply", result.older_shown)
+    if result.diff is not None:
+        write_splat(job_dir / "diff.ply", result.diff)
+    out = json.loads(json.dumps({"ok": result.ok, "reason": result.reason, "counts": result.counts}, default=float))
+    atomic_write_json(job_dir / "diff.json", out)
+    runs_volume.commit()
+    return out

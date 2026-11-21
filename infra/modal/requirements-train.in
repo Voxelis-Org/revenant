@@ -1,0 +1,24 @@
+# Python packages of the Modal training image (Requirement 10.2). gsplat itself is not listed:
+# it is built from its pinned sdist in a later layer (see infra/modal/pins.py).
+# Compile on the Mac (no Modal, no cost) with the command in design.md, "Pins", plus
+# `--index-strategy unsafe-best-match`: uv gives --extra-index-url priority and by default only
+# looks at the first index that has a package, so without it torch==2.6.0+cu124 is not found on
+# PyPI and resolution fails. Every version and file is still fixed by the hashes.
+#   uv pip compile infra/modal/requirements-train.in --python-version 3.11 \
+#     --python-platform x86_64-manylinux_2_28 --generate-hashes --emit-index-url \
+#     --index-url https://download.pytorch.org/whl/cu124 --extra-index-url https://pypi.org/simple \
+#     --index-strategy unsafe-best-match -o infra/modal/requirements-train.txt
+torch==2.6.0+cu124
+numpy==2.2.6
+pillow==12.3.0
+# Build tools for gsplat's CUDA extension (pip install --no-build-isolation). setuptools and
+# wheel are from the torch 2.6.0 release period (Jan 2025), because torch's BuildExtension
+# relies on setuptools' distutils internals; newer releases are not checked against it.
+setuptools==75.8.0
+wheel==0.45.1
+ninja==1.13.2
+# gsplat 1.5.3 runtime dependencies besides ninja, numpy and torch, from install_requires in
+# https://github.com/nerfstudio-project/gsplat/blob/v1.5.3/setup.py (looked up 2026-11-19):
+# "ninja", "numpy", "jaxtyping", "rich>=12", "torch". Versions: latest on PyPI on 2026-11-19.
+jaxtyping==0.3.11
+rich==15.0.0

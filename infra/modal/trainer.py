@@ -1,0 +1,580 @@
+"""The Trainer: gsplat training of one Scene_Folder (Requirements 11.2-11.5, 11.7, 11.10, 11.11).
+
+Only numpy and `pipeline` modules load at import time. torch and gsplat are imported inside
+`train_scene` and `capped_default_strategy`, so the pure parts below have CPU tests
+(tests/test_trainer.py) and this module imports on a Mac without either package.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import math
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+
+import numpy as np
+
+from pipeline.scene import TrainingScene, scene_extent
+from pipeline.settings import TrainSettings
+from pipeline.splat_ply import GaussianArrays
+
+STOP_LENGTH = "training length"
+STOP_BUDGET = "time budget"
+ROT_TOLERANCE = 1e-5  # Requirement 11.5
+
+
+@dataclass(frozen=True)
+class TrainPlan:
+    steps: int
+    time_budget_s: float
+    sh_degree: int
+    sh_interval: int
+    l1_weight: float
+    ssim_weight: float
+    densify_start: int
+    densify_every: int
+    densify_end: int
+    reset_every: int
+    reset_opacity: float
+    reset_steps: tuple[int, ...]
+    gaussian_cap: int
+    extent: float
+    lrs: dict[str, float]  # means (before the extent), means_final_share, scales, quats, opacities, sh0, shN
+    seed: int
+    strategy: str = "default"  # "mcmc" or "default"
+    mcmc_cap: int = 1_000_000
+    mcmc_refine_stop: int = 13_500
+    opacity_reg: float = 0.0
+    scale_reg: float = 0.0
+    init_opacity: float = 0.1
+    init_scale_factor: float = 1.0
+    near_plane: float = 0.01  # absolute, scene units
+
+
+def densification_end(steps: int, max_end: int = 15_000, share: float = 0.9) -> int:
+    """min(15,000, floor(0.9 x steps)) (Requirement 11.3, values reported by earlier work)."""
+    return min(int(max_end), math.floor(share * steps))
+
+
+def reset_schedule(steps: int, every: int, densify_end: int) -> tuple[int, ...]:
+    """The steps s > 0 with s a multiple of `every`, s < steps and s < densify_end (11.3)."""
+    if every <= 0:
+        raise ValueError(f"the opacity reset interval must be positive, got {every}")
+    return tuple(s for s in range(every, steps, every) if s < densify_end)
+
+
+def sh_degree_at(step: int, interval: int, max_degree: int) -> int:
+    """The SH degree used at `step`: one more degree every `interval` steps, up to `max_degree`."""
+    return min(step // interval, max_degree)
+
+
+def position_lr(step: int, steps: int, base: float, extent: float, final_share: float) -> float:
+    """The means learning rate at `step`: base x extent, decaying exponentially to
+    `final_share` of that at `steps` (gsplat simple_trainer's ExponentialLR, gamma = share^(1/steps))."""
+    return base * extent * final_share ** (step / steps)
+
+
+def should_stop(elapsed_s: float, budget_s: float) -> bool:
+    """True once the training time has reached the budget (11.4)."""
+    return elapsed_s >= budget_s
+
+
+def drive_steps(
+    steps: int,
+    budget_s: float,
+    clock: Callable[[], float],
+    step_fn: Callable[[int], None],
+    t0: float | None = None,
+) -> tuple[int, str]:
+    """Run `step_fn(0..steps-1)`, stopping after the first step at which `clock() - t0` reaches
+    the budget, unless that step is the last one. Returns (reached step count, stop reason).
+    `t0` defaults to one clock reading taken just before step 0 (Requirement 11.4)."""
+    start = clock() if t0 is None else t0
+    for s in range(steps):
+        step_fn(s)
+        if should_stop(clock() - start, budget_s) and s + 1 < steps:
+            return s + 1, STOP_BUDGET
+    return steps, STOP_LENGTH
+
+
+def limit_growth(score: np.ndarray, candidates: np.ndarray, allowed: int) -> np.ndarray:
+    """A boolean mask holding the `allowed` highest-scoring candidates (all of them when there
+    are no more than `allowed`); ties go to the lower index, NaN scores rank last (11.11)."""
+    cand = np.asarray(candidates, dtype=bool).reshape(-1)
+    score = np.asarray(score, dtype=np.float64).reshape(-1)
+    if score.shape != cand.shape:
+        raise ValueError(f"score has {score.size} entries but candidates has {cand.size}")
+    if allowed < 0:
+        raise ValueError(f"allowed must be >= 0, got {allowed}")
+    idx = np.flatnonzero(cand)
+    keep = np.zeros(cand.shape, dtype=bool)
+    if len(idx) <= allowed:
+        keep[idx] = True
+        return keep
+    s = score[idx]
+    neg = np.where(np.isnan(s), np.inf, -s)  # ascending: highest score first, NaN last
+    order = np.lexsort((idx, neg))  # primary key last: -score, then index
+    keep[idx[order[:allowed]]] = True
+    return keep
+
+
+def finalize_gaussians(raw: Mapping[str, np.ndarray], sh_degree: int) -> tuple[GaussianArrays, int]:
+    """gsplat parameters as numpy (`means` (N,3), `scales` (N,3) log, `quats` (N,4) wxyz,
+    `opacities` (N,) logit, `sh0` (N,1,3), `shN` (N,K,3)) -> float32 GaussianArrays with zero
+    normals, plus the count of rows dropped. Quaternions are normalised in float64 (a zero one
+    becomes NaN); every row with a non-finite value is dropped (Requirements 11.5, 11.10).
+    Raises ValueError when no row remains."""
+    k = (sh_degree + 1) ** 2 - 1
+    means = np.asarray(raw["means"], dtype=np.float64)
+    n = means.shape[0] if means.ndim == 2 else -1
+    shapes = {
+        "means": (n, 3),
+        "scales": (n, 3),
+        "quats": (n, 4),
+        "opacities": (n,),
+        "sh0": (n, 1, 3),
+        "shN": (n, k, 3),
+    }
+    arrays = {}
+    for name, shape in shapes.items():
+        arr = np.asarray(raw[name])
+        if name == "opacities" and arr.ndim == 2 and arr.shape[1:] == (1,):
+            arr = arr[:, 0]
+        if arr.shape != shape:
+            raise ValueError(f"{name} has shape {arr.shape}; expected {shape}")
+        arrays[name] = arr
+
+    q = arrays["quats"].astype(np.float64)
+    with np.errstate(invalid="ignore", divide="ignore", over="ignore"):
+        q = q / np.linalg.norm(q, axis=1, keepdims=True)
+        rotations = q.astype(np.float32)
+        positions = arrays["means"].astype(np.float32)
+        scales = arrays["scales"].astype(np.float32)
+        opacity = arrays["opacities"].astype(np.float32)
+        f_dc = arrays["sh0"][:, 0, :].astype(np.float32)
+        f_rest = np.ascontiguousarray(arrays["shN"].transpose(0, 2, 1)).astype(np.float32)  # (N, 3, K)
+
+    finite = (
+        np.isfinite(positions).all(axis=1)
+        & np.isfinite(scales).all(axis=1)
+        & np.isfinite(rotations).all(axis=1)
+        & np.isfinite(opacity)
+        & np.isfinite(f_dc).all(axis=1)
+        & np.isfinite(f_rest.reshape(max(n, 0), 3 * k)).all(axis=1)  # explicit width: -1 fails for n = 0
+    )
+    kept = int(finite.sum())
+    if kept == 0:
+        raise ValueError(f"no Gaussian with all-finite properties remains (of {n}); no splat was written")
+    rotations = rotations[finite]
+    norms = np.linalg.norm(rotations.astype(np.float64), axis=1)
+    if not np.all(np.abs(norms - 1.0) <= ROT_TOLERANCE):
+        raise ValueError("a rotation is not unit length after normalisation")
+    g = GaussianArrays(
+        sh_degree=sh_degree,
+        positions=positions[finite],
+        normals=np.zeros((kept, 3), dtype=np.float32),
+        f_dc=f_dc[finite],
+        f_rest=f_rest[finite],
+        opacity=opacity[finite],
+        scales=scales[finite],
+        rotations=rotations,
+        extras={},
+    )
+    return g, n - kept
+
+
+def mcmc_noise_lr(means_lr: float, extent: float) -> float:
+    """The lr handed to MCMCStrategy, whose position noise is covariance x lr x noise_lr.
+    gsplat's own trainer normalises scenes to about 1 unit; COLMAP units keep covariances
+    extent^2 and the means lr extent times larger, so dividing by extent^2 gives the noise gsplat
+    intends (earlier work: without it 96 % of a 32-unit room's splats ended invisible)."""
+    return means_lr / max(extent, 1e-12) ** 2
+
+
+def median_scene_depth(scene: TrainingScene, max_points: int = 20_000) -> float:
+    """Median depth of the SfM points in front of the cameras (an evenly spaced subset of at
+    most `max_points` points); 0.0 when no point is in front of any camera. Pure."""
+    xyz = np.asarray(scene.points_xyz, dtype=np.float64)
+    if len(xyz) == 0 or len(scene.names) == 0:
+        return 0.0
+    if len(xyz) > max_points:
+        xyz = xyz[np.linspace(0, len(xyz) - 1, max_points).astype(np.int64)]
+    w2c = np.asarray(scene.world_to_cam, dtype=np.float64)
+    z = np.einsum("ij,pj->pi", w2c[:, 2, :3], xyz) + w2c[:, 2, 3][None, :]  # (P, I)
+    z = z[z > 0]
+    return float(np.median(z)) if len(z) else 0.0
+
+
+def make_plan(settings: Mapping, scene: TrainingScene) -> TrainPlan:
+    """The TrainPlan for `scene` from a TrainSettings dict (settings_dict(TrainSettings())).
+    Unknown keys are refused; missing keys take the TrainSettings defaults."""
+    names = {f.name for f in dataclasses.fields(TrainSettings)}
+    unknown = sorted(set(settings) - names)
+    if unknown:
+        raise ValueError(f"unknown train settings: {', '.join(unknown)}")
+    t = TrainSettings(**dict(settings))
+    if t.steps < 1:
+        raise ValueError(f"the training length must be at least 1 step, got {t.steps}")
+    if len(scene.names) == 0:
+        raise ValueError("the scene has no images")
+    if len(scene.points_xyz) == 0:
+        raise ValueError("the scene has no 3D points to start the Gaussians from")
+    extent = scene_extent(scene.world_to_cam, t.extent_outlier_factor, t.extent_margin)
+    if not math.isfinite(extent) or extent <= 0.0:
+        # scene_extent returns 0.0 when every camera sits at one spot; the means learning rate
+        # would be 0 and the size thresholds meaningless.
+        raise ValueError(f"the scene extent is {extent}: the cameras do not move apart, so nothing can be trained")
+    densify_end = densification_end(t.steps, t.densify_end_max, t.densify_end_share)
+    if t.strategy not in ("mcmc", "default"):
+        raise ValueError(f"the training strategy must be 'mcmc' or 'default', got {t.strategy!r}")
+    mcmc = t.strategy == "mcmc"
+    depth = median_scene_depth(scene)
+    near = t.near_plane_share * depth if t.near_plane_share > 0 and depth > 0 else 0.01
+    return TrainPlan(
+        strategy=t.strategy,
+        mcmc_cap=min(t.mcmc_cap, t.gaussian_cap),
+        mcmc_refine_stop=min(t.mcmc_refine_stop_max, (9 * t.steps) // 10),
+        opacity_reg=t.opacity_reg if mcmc else 0.0,
+        scale_reg=t.scale_reg if mcmc else 0.0,
+        init_opacity=t.mcmc_init_opacity if mcmc else INIT_OPACITY,
+        init_scale_factor=t.mcmc_init_scale if mcmc else 1.0,
+        near_plane=float(near),
+        steps=t.steps,
+        time_budget_s=float(t.time_budget_s),
+        sh_degree=t.sh_degree,
+        sh_interval=t.sh_interval,
+        l1_weight=t.l1_weight,
+        ssim_weight=t.ssim_weight,
+        densify_start=t.densify_start,
+        densify_every=t.densify_every,
+        densify_end=densify_end,
+        reset_every=t.reset_every,
+        reset_opacity=t.reset_opacity,
+        reset_steps=reset_schedule(t.steps, t.reset_every, densify_end),
+        gaussian_cap=t.gaussian_cap,
+        extent=extent,
+        lrs={
+            "means": t.lr_means,
+            "means_final_share": t.lr_means_final_share,
+            "scales": t.lr_scales,
+            "quats": t.lr_quats,
+            "opacities": t.lr_opacities,
+            "sh0": t.lr_sh0,
+            "shN": t.lr_shn,
+        },
+        seed=t.seed,
+    )
+
+
+# --- the CUDA path (runs only in the Modal container; never on the Mac) ----------------------
+
+GSPLAT_REQUIRED = "1.5.3"  # pins.GSPLAT_VERSION; the reset and _grow_gs notes below hold for it
+PRUNE_OPACITY = 0.005  # gsplat DefaultStrategy prune_opa default, = CleanSettings.opacity_cut
+INIT_OPACITY = 0.1  # gsplat simple_trainer init_opacity default, unmeasured here
+SH_C0 = 0.28209479177387814  # degree-0 SH basis constant (gsplat examples/utils.rgb_to_sh)
+LOG_EVERY = 500  # steps between progress lines
+
+
+def capped_default_strategy(**kwargs):
+    """A gsplat DefaultStrategy whose growth stops at `gaussian_cap` Gaussians (11.11).
+
+    `cap_reached_step` is the first refinement step at which the count reached the cap, or None.
+    torch and gsplat are imported here, so calling this needs both.
+    """
+    import torch
+    from gsplat.strategy import DefaultStrategy
+    from gsplat.strategy.ops import duplicate, split
+
+    @dataclass
+    class CappedDefaultStrategy(DefaultStrategy):
+        gaussian_cap: int = TrainSettings.gaussian_cap
+        cap_reached_step: int | None = None
+
+        @torch.no_grad()
+        def _grow_gs(self, params, optimizers, state, step):
+            # Adapted from gsplat v1.5.3, gsplat/strategy/default.py, DefaultStrategy._grow_gs.
+            # Copyright 2024 the gsplat authors (nerfstudio-project/gsplat), licensed under the
+            # Apache License, Version 2.0: http://www.apache.org/licenses/LICENSE-2.0
+            # Changed here: the duplicate and split candidates are limited to the `allowed`
+            # highest image-plane gradients so the count never passes `gaussian_cap`.
+            count = state["count"]
+            grads = state["grad2d"] / count.clamp_min(1)
+            device = grads.device
+
+            is_grad_high = grads > self.grow_grad2d
+            is_small = torch.exp(params["scales"]).max(dim=-1).values <= self.grow_scale3d * state["scene_scale"]
+            is_dupli = is_grad_high & is_small
+            is_large = ~is_small
+            is_split = is_grad_high & is_large
+            if step < self.refine_scale2d_stop_iter:
+                is_split |= state["radii"] > self.grow_scale2d
+
+            n = len(params["means"])
+            allowed = self.gaussian_cap - n
+            if allowed <= 0:
+                if self.cap_reached_step is None:
+                    self.cap_reached_step = int(step)
+                return 0, 0
+            cand = is_dupli | is_split
+            if int(cand.sum().item()) > allowed:
+                keep = limit_growth(grads.detach().cpu().numpy(), cand.detach().cpu().numpy(), allowed)
+                keep_t = torch.from_numpy(keep).to(device)
+                is_dupli &= keep_t
+                is_split &= keep_t
+            n_dupli = int(is_dupli.sum().item())
+            n_split = int(is_split.sum().item())
+
+            # first duplicate (each adds one Gaussian)
+            if n_dupli > 0:
+                duplicate(params=params, optimizers=optimizers, state=state, mask=is_dupli)
+
+            # new GSs added by duplication will not be split
+            is_split = torch.cat([is_split, torch.zeros(n_dupli, dtype=torch.bool, device=device)])
+
+            # then split (each replaces one Gaussian by two)
+            if n_split > 0:
+                split(
+                    params=params,
+                    optimizers=optimizers,
+                    state=state,
+                    mask=is_split,
+                    revised_opacity=self.revised_opacity,
+                )
+            if len(params["means"]) >= self.gaussian_cap and self.cap_reached_step is None:
+                self.cap_reached_step = int(step)
+            return n_dupli, n_split
+
+    return CappedDefaultStrategy(**kwargs)
+
+
+def _ssim(x, y, window: int = 11, sigma: float = 1.5):
+    """Mean SSIM of two (B, C, H, W) images in [0, 1], Gaussian window, valid padding
+    (the formula of Wang et al. 2004 with C1 = 0.01^2, C2 = 0.03^2). Unmeasured: Risk 9."""
+    import torch
+    import torch.nn.functional as F
+
+    c = x.shape[1]
+    coords = torch.arange(window, dtype=x.dtype, device=x.device) - window // 2
+    g = torch.exp(-(coords**2) / (2 * sigma**2))
+    g = g / g.sum()
+    w = (g[:, None] * g[None, :]).expand(c, 1, window, window).contiguous()
+    mu_x = F.conv2d(x, w, groups=c)
+    mu_y = F.conv2d(y, w, groups=c)
+    sxx = F.conv2d(x * x, w, groups=c) - mu_x**2
+    syy = F.conv2d(y * y, w, groups=c) - mu_y**2
+    sxy = F.conv2d(x * y, w, groups=c) - mu_x * mu_y
+    c1, c2 = 0.01**2, 0.03**2
+    m = ((2 * mu_x * mu_y + c1) * (2 * sxy + c2)) / ((mu_x**2 + mu_y**2 + c1) * (sxx + syy + c2))
+    return m.mean()
+
+
+def _mean_neighbour_distance(points, k: int = 3, fallback: float = 0.01):
+    """RMS distance of each point to its k nearest other points (gsplat simple_trainer's init
+    scale), on the GPU in row chunks of about 2^28 distances. `fallback` for a single point."""
+    import torch
+
+    n = len(points)
+    kk = min(k + 1, n)
+    if kk <= 1:
+        return torch.full((n,), fallback, device=points.device)
+    rows = max(1, (1 << 28) // n)
+    out = torch.empty(n, device=points.device)
+    for start in range(0, n, rows):
+        d = torch.cdist(points[start : start + rows], points)
+        near = torch.topk(d, kk, dim=1, largest=False).values[:, 1:]
+        out[start : start + rows] = torch.sqrt((near**2).mean(dim=1))
+    return out.clamp_min(1e-7)  # duplicate points would give log(0)
+
+
+def train_scene(scene_dir, out_ply, plan: TrainPlan, log: Callable[[str], None]) -> dict:
+    """Train `scene_dir` with gsplat on the GPU, write `out_ply` (a Splat_PLY, SH degree
+    plan.sh_degree) and return the train report of Requirement 11.7. Raises ValueError and
+    writes nothing when no finite Gaussian remains (11.10)."""
+    import time
+    from pathlib import Path
+
+    import gsplat
+    import torch
+    import torch.nn.functional as F
+    from gsplat import rasterization
+    from gsplat.strategy.ops import reset_opa
+    from PIL import Image
+
+    from pipeline.scene import read_scene
+    from pipeline.splat_ply import write_splat
+
+    # DefaultStrategy's own opacity reset is dead code in 1.5.3 (`step % every == 0 & step > 0`)
+    # and _grow_gs is adapted from 1.5.3; another version must be re-checked first.
+    assert gsplat.__version__ == GSPLAT_REQUIRED, f"gsplat {gsplat.__version__}, expected {GSPLAT_REQUIRED}"
+    if not torch.cuda.is_available():
+        raise RuntimeError("no CUDA device: the Trainer runs only on the Modal GPU")
+    device = torch.device("cuda")
+    torch.manual_seed(plan.seed)
+    rng = np.random.default_rng(plan.seed)
+    load_start = time.monotonic()
+
+    scene = read_scene(Path(scene_dir))
+    images = []
+    for path, (w, h) in zip(scene.image_paths, scene.sizes.tolist(), strict=True):
+        with Image.open(path) as im:
+            rgb = np.asarray(im.convert("RGB"))
+        if rgb.shape[:2] != (h, w):
+            raise ValueError(f"{path.name} is {rgb.shape[1]}x{rgb.shape[0]}; its camera says {w}x{h}")
+        images.append(torch.from_numpy(rgb.copy()).to(device))  # uint8 (H, W, 3)
+    viewmats = torch.from_numpy(scene.world_to_cam.astype(np.float32)).to(device)  # (I, 4, 4)
+    ks = torch.from_numpy(scene.K.astype(np.float32)).to(device)  # (I, 3, 3)
+
+    # SfM init: one Gaussian per point, a seeded subset when the points exceed the cap.
+    xyz, rgb8 = scene.points_xyz, scene.points_rgb
+    sfm_points = len(xyz)
+    mcmc = plan.strategy == "mcmc"
+    start_cap = plan.mcmc_cap if mcmc else plan.gaussian_cap
+    if sfm_points > start_cap:
+        sel = np.sort(rng.choice(sfm_points, size=start_cap, replace=False))
+        xyz, rgb8 = xyz[sel], rgb8[sel]
+    means = torch.from_numpy(xyz.astype(np.float32)).to(device)
+    n0 = len(means)
+    dist = _mean_neighbour_distance(means, fallback=0.01 * plan.extent) * plan.init_scale_factor
+    k = (plan.sh_degree + 1) ** 2 - 1
+    colours = torch.from_numpy(rgb8.astype(np.float32) / 255.0).to(device)
+    shn = torch.zeros((n0, k, 3), device=device)
+    params = torch.nn.ParameterDict(
+        {
+            "means": torch.nn.Parameter(means),
+            "scales": torch.nn.Parameter(torch.log(dist).unsqueeze(-1).repeat(1, 3)),
+            "quats": torch.nn.Parameter(torch.rand((n0, 4)).to(device)),
+            "opacities": torch.nn.Parameter(torch.logit(torch.full((n0,), plan.init_opacity, device=device))),
+            "sh0": torch.nn.Parameter(((colours - 0.5) / SH_C0).unsqueeze(1)),
+            "shN": torch.nn.Parameter(shn),
+        }
+    )
+    lr0 = {name: plan.lrs[name] for name in ("scales", "quats", "opacities", "sh0", "shN")}
+    lr0["means"] = position_lr(0, plan.steps, plan.lrs["means"], plan.extent, plan.lrs["means_final_share"])
+    optimizers = {
+        name: torch.optim.Adam([{"params": params[name], "lr": lr, "name": name}], eps=1e-15, betas=(0.9, 0.999))
+        for name, lr in lr0.items()
+    }
+    if mcmc:
+        from gsplat.strategy import MCMCStrategy
+
+        strategy = MCMCStrategy(
+            cap_max=max(plan.mcmc_cap, n0),
+            refine_start_iter=plan.densify_start,
+            refine_stop_iter=plan.mcmc_refine_stop,
+            refine_every=plan.densify_every,
+            min_opacity=PRUNE_OPACITY,
+        )
+        strategy.check_sanity(params, optimizers)
+        state = strategy.initialize_state()
+    else:
+        strategy = capped_default_strategy(
+            prune_opa=PRUNE_OPACITY,
+            refine_start_iter=plan.densify_start,
+            refine_every=plan.densify_every,
+            refine_stop_iter=plan.densify_end,
+            reset_every=plan.reset_every,  # kept at 3000: _prune_gs drops oversized ones only after it
+            absgrad=False,
+            gaussian_cap=plan.gaussian_cap,
+        )
+        strategy.check_sanity(params, optimizers)
+        state = strategy.initialize_state(scene_scale=plan.extent)
+    load_seconds = time.monotonic() - load_start
+    log(
+        f"train: {len(images)} images, {sfm_points} SfM points, {n0} Gaussians, extent {plan.extent:.4g}, "
+        f"strategy {plan.strategy}, near plane {plan.near_plane:.4g}"
+    )
+
+    reset_set = set() if mcmc else set(plan.reset_steps)
+    applied: list[int] = []
+    loss_log: list[list[float]] = []
+    order: list[int] = []
+
+    def step_fn(s: int) -> None:
+        if not order:
+            order.extend(rng.permutation(len(images)).tolist())
+        i = order.pop()
+        pixels = images[i].float().unsqueeze(0) / 255.0  # (1, H, W, 3)
+        h, w = pixels.shape[1:3]
+        for group in optimizers["means"].param_groups:
+            group["lr"] = position_lr(s, plan.steps, plan.lrs["means"], plan.extent, plan.lrs["means_final_share"])
+        renders, _alphas, info = rasterization(
+            means=params["means"],
+            quats=params["quats"],
+            scales=torch.exp(params["scales"]),
+            opacities=torch.sigmoid(params["opacities"]),
+            colors=torch.cat([params["sh0"], params["shN"]], 1),  # (N, K+1, 3)
+            viewmats=viewmats[i : i + 1],
+            Ks=ks[i : i + 1],
+            width=int(w),
+            height=int(h),
+            sh_degree=sh_degree_at(s, plan.sh_interval, plan.sh_degree),
+            near_plane=plan.near_plane,
+            packed=False,
+            absgrad=False,
+        )
+        if not mcmc:
+            strategy.step_pre_backward(params, optimizers, state, s, info)
+        l1 = F.l1_loss(renders, pixels)
+        ssim = _ssim(renders.permute(0, 3, 1, 2), pixels.permute(0, 3, 1, 2))
+        loss = plan.l1_weight * l1 + plan.ssim_weight * (1.0 - ssim)
+        if mcmc:  # gsplat's mcmc preset regularisers: fewer, smaller, more decided splats
+            loss = loss + plan.opacity_reg * torch.sigmoid(params["opacities"]).mean()
+            loss = loss + plan.scale_reg * torch.exp(params["scales"]).mean()
+        loss.backward()
+        for opt in optimizers.values():
+            opt.step()
+            opt.zero_grad(set_to_none=True)
+        if mcmc:
+            means_lr = optimizers["means"].param_groups[0]["lr"]
+            strategy.step_post_backward(params, optimizers, state, s, info, lr=mcmc_noise_lr(means_lr, plan.extent))
+        else:
+            strategy.step_post_backward(params, optimizers, state, s, info, packed=False)
+        if s in reset_set:  # our own reset (11.3); gsplat's is dead code in 1.5.3
+            reset_opa(params=params, optimizers=optimizers, state=state, value=plan.reset_opacity)
+            applied.append(s)
+        if s % LOG_EVERY == 0 or s == plan.steps - 1:
+            value = float(loss.item())
+            loss_log.append([s, value])
+            log(f"step {s}: loss {value:.4f}, {len(params['means'])} Gaussians")
+
+    torch.cuda.synchronize()
+    t0 = time.monotonic()  # just before step 0; loading is outside the budget (11.4)
+    reached, reason = drive_steps(plan.steps, plan.time_budget_s, time.monotonic, step_fn, t0=t0)
+    torch.cuda.synchronize()
+    log(f"train: stopped after {reached} steps ({reason})")
+
+    write_start = time.monotonic()
+    raw = {
+        name: params[name].detach().cpu().numpy() for name in ("means", "scales", "quats", "opacities", "sh0", "shN")
+    }
+    g, dropped = finalize_gaussians(raw, plan.sh_degree)
+    del raw
+    write_splat(Path(out_ply), g)
+    written = time.monotonic()
+    return {
+        "versions": {"gsplat": gsplat.__version__, "torch": torch.__version__, "cuda": torch.version.cuda},
+        "gpu": torch.cuda.get_device_name(device),
+        "steps": plan.steps,
+        "reached_steps": reached,
+        "stop_reason": reason,
+        "time_budget_s": plan.time_budget_s,
+        "densify_end": plan.densify_end,
+        "reset_steps": applied,
+        "planned_reset_steps": list(plan.reset_steps),
+        "gaussians": len(g.positions),
+        "dropped_nonfinite": dropped,
+        "gaussian_cap": plan.gaussian_cap,
+        "cap_reached_step": getattr(strategy, "cap_reached_step", None),
+        "strategy": plan.strategy,
+        "mcmc_cap": plan.mcmc_cap if mcmc else None,
+        "near_plane": plan.near_plane,
+        "sfm_points": sfm_points,
+        "initial_gaussians": n0,
+        "images": len(images),
+        "sh_degree": plan.sh_degree,
+        "extent": plan.extent,
+        "loss_log": loss_log,
+        "load_seconds": load_seconds,
+        "write_seconds": written - write_start,
+        "seconds": written - t0,  # from the start of the first step until the PLY is written
+    }

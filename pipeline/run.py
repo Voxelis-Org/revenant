@@ -1,0 +1,445 @@
+"""Orchestration: reuse, the five steps, the Spend_Gate and the Report.
+
+Requirements 1, 2, 9.1-9.5, 10.6, 11.1, 11.6, 11.8, 11.9, 15. `run_commit` never prints and
+never exits; it returns a RunOutcome whose lines and exit code the CLI passes on. The Spend_Gate
+is checked once, through `approved(env)`, before `tools.modal_factory` is called. `env` is only
+read, never written (9.5), and never copied into a report (15.8).
+"""
+
+from __future__ import annotations
+
+import copy
+import dataclasses
+import hashlib
+import secrets
+import shlex
+import time
+from collections.abc import Callable, Collection, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from enum import Enum
+from pathlib import Path
+from typing import BinaryIO, Literal
+
+from pipeline.colmap_run import solve_cameras
+from pipeline.errors import StageError, ToolFailure, UsageError
+from pipeline.frame_select import FrameSelection, frames_counts, select_and_save
+from pipeline.fsutil import atomic_open, inside, reset_dir, sha256_file
+from pipeline.paths import COMMIT_NAME, RUN_ID, RunPaths, run_paths
+from pipeline.probe import VideoInfo, probe_counts, probe_video
+from pipeline.reports import (
+    Artifact,
+    Report,
+    StepRecord,
+    finish_step_report,
+    new_step_report,
+    read_report,
+    read_step_report,
+    recorded_video_shas,
+    utc_now,
+    write_report,
+    write_step_report,
+)
+from pipeline.settings import Settings, settings_dict
+from pipeline.spend_gate import ENV_VAR, approved
+from pipeline.tools import Tools, UsageTracker
+
+EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_READY = 0, 1, 2, 3
+SCENE_FILES = ("cameras.bin", "images.bin", "points3D.bin")  # Requirement 2.5
+ADVICE_TRAIN = "run the same command again; if it fails twice, film again with steadier motion"
+ADVICE_DOWNLOAD = "run the same command again"
+LOG_FOLDER = "logs"  # ffmpeg and child-process logs, inside the Run_Folder (2.1)
+
+
+@dataclass(frozen=True)
+class RunRequest:
+    video: Path
+    video_arg: str  # the video argument as the Owner typed it, for the continue command (9.3)
+    commit_name: str
+    until: Literal["cameras"] | None
+
+
+@dataclass(frozen=True)
+class RunOutcome:
+    exit_code: Literal[0, 1, 2, 3]
+    stdout: tuple[str, ...]
+    stderr: tuple[str, ...]
+
+
+class FolderState(Enum):
+    EMPTY = "empty"
+    CAMERAS_DONE = "cameras_done"
+    REDO = "redo"
+
+
+def _holds_files(root: Path) -> bool:
+    return root.is_dir() and any(p.is_file() or p.is_symlink() for p in root.rglob("*"))
+
+
+def folder_state(paths: RunPaths, sha: str) -> FolderState:
+    """What the Run_Folder holds for this video. Raises UsageError (2.7) when it holds a
+    different video's SHA-256, or files with no recorded SHA-256. Writes nothing."""
+    recorded = recorded_video_shas(paths)
+    commit = paths.root.name
+    if recorded - {sha} or (not recorded and _holds_files(paths.root)):
+        raise UsageError(f"outputs/{commit} belongs to a different video; choose a new --name")
+    if not recorded:
+        return FolderState.EMPTY
+    return FolderState.CAMERAS_DONE if cameras_complete(paths, sha) else FolderState.REDO
+
+
+def cameras_complete(paths: RunPaths, sha: str) -> bool:
+    """The three conditions of 2.5: a successful cameras Step_Report for this video, the three
+    model files in scene/sparse/0/, and at least one image in scene/images/."""
+    report = read_step_report(paths, "cameras")
+    if report is None or report.get("status") != "success" or report.get("video_sha256") != sha:
+        return False
+    if not all((paths.scene_sparse / name).is_file() for name in SCENE_FILES):
+        return False
+    return paths.scene_images.is_dir() and any(p.is_file() for p in paths.scene_images.iterdir())
+
+
+def new_run_id(existing: Collection[str], now: datetime, token: str) -> str:
+    """`YYYYMMDD-HHMMSS-<6 hex>` in UTC (10.6). `token` is tried first; while the id is taken
+    (or the token is not 6 lowercase hex), a fresh random token is drawn."""
+    stamp = now.astimezone(UTC).strftime("%Y%m%d-%H%M%S")
+    taken = set(existing)
+    candidate = token
+    while True:
+        if len(candidate) == 6 and all(c in "0123456789abcdef" for c in candidate):
+            run_id = f"{stamp}-{candidate}"
+            if run_id not in taken and RUN_ID.fullmatch(run_id):
+                return run_id
+        candidate = secrets.token_hex(3)
+
+
+# --- helpers -------------------------------------------------------------------------------
+
+
+def _with_run_logs(tools: Tools, paths: RunPaths) -> Tools:
+    """Copies of the decoder and child runner that log into `<Run_Folder>/logs/` when they take a
+    log folder and none was chosen. The caller's objects are not changed."""
+    changes = {}
+    for name in ("decoder", "child_runner"):
+        tool = getattr(tools, name)
+        if hasattr(tool, "log_dir") and tool.log_dir is None:
+            tool = copy.copy(tool)
+            tool.log_dir = paths.root / LOG_FOLDER
+            changes[name] = tool
+    return dataclasses.replace(tools, **changes) if changes else tools
+
+
+def _version(fn: Callable[[], str | None]) -> str | None:
+    try:
+        return fn()
+    except ToolFailure:
+        return None
+
+
+def _failure_lines(stage: str, error: BaseException, paths: RunPaths) -> tuple[str, ...]:
+    report = f"report: {paths.report.absolute()}"
+    if isinstance(error, StageError):
+        return (f"{error.stage}: {error.description}", f"advice: {error.advice}", report)
+    return (f"{stage}: {type(error).__name__}: {error}", report)
+
+
+def _failure_record(stage: str, error: BaseException) -> dict:
+    if isinstance(error, StageError):
+        return {"stage": error.stage, "description": error.description}
+    return {"stage": stage, "description": f"{type(error).__name__}: {error}"}
+
+
+def _counts_from_frames(report: Report, counts: dict | None) -> None:
+    counts = counts or {}
+    probe = counts.get("probe") or {}
+    report.duration_s = probe.get("duration_s")
+    report.decoded_frames = counts.get("decoded")
+    report.selected_frames = counts.get("selected")
+
+
+def _counts_from_cameras(report: Report, counts: dict | None) -> None:
+    counts = counts or {}
+    report.placed_images = counts.get("placed")
+    solve = counts.get("solve_check") or {}
+    report.kept_images = solve.get("kept")
+
+
+class _Run:
+    """The state of one run_commit call."""
+
+    def __init__(
+        self, req: RunRequest, paths: RunPaths, tools: Tools, settings: Settings, sha: str, clock: Callable[[], float]
+    ) -> None:
+        self.req, self.paths, self.settings, self.sha, self.clock = req, paths, settings, sha, clock
+        self.tracker = UsageTracker()
+        t = _with_run_logs(tools, paths)
+        w = self.tracker.wrap
+        self.ffprobe, self.decoder, self.colmap = w(t.ffprobe), w(t.decoder), w(t.colmap)
+        self.child_runner = w(t.child_runner)
+        self.modal_factory = w(t.modal_factory)
+        self.raw_child_runner = t.child_runner
+        self.reused_simulated = False
+        self.child_simulated = False
+        previous = read_report(paths) or {}
+        run_ids = [r for r in previous.get("run_ids") or [] if isinstance(r, str)]
+        self.report = Report(
+            commit_name=req.commit_name,
+            video_name=Path(req.video).name,
+            video_sha256=sha,
+            run_ids=run_ids,
+            started_at=utc_now(),
+        )
+        self.stage = "probe"
+
+    @property
+    def simulated(self) -> bool:
+        return self.tracker.simulated or self.reused_simulated or self.child_simulated
+
+    def write_report(self) -> None:
+        self.report.simulated = self.simulated
+        write_report(self.paths, self.report)
+
+    def finish(self, status: str) -> None:
+        self.report.status = status  # type: ignore[assignment]
+        self.report.finished_at = utc_now()
+        self.write_report()
+
+    # --- local steps ---
+
+    def reuse_cameras(self) -> None:
+        for step, copy_counts in (("frames", _counts_from_frames), ("cameras", _counts_from_cameras)):
+            data = read_step_report(self.paths, step) or {}
+            self.reused_simulated |= bool(data.get("simulated"))
+            copy_counts(self.report, data.get("counts"))
+            self.report.steps[step] = StepRecord(ran=False, reused=True, seconds=None)
+
+    def frames_step(self) -> FrameSelection:
+        s = self.settings
+        start = self.clock()
+        step = new_step_report("frames", self.simulated, video_sha256=self.sha)
+        step.settings = settings_dict(s.frames)
+        step.inputs = {"video_name": self.report.video_name}
+        self.report.steps["frames"] = StepRecord(ran=True)
+        error: BaseException | None = None
+        try:
+            self.stage = "probe"
+            info: VideoInfo = probe_video(self.req.video, self.ffprobe, s.probe)
+            step.counts["probe"] = probe_counts(info)  # recorded before any frame is decoded (3.1)
+            self.report.duration_s = info.duration_s
+            step.versions = {"ffprobe": _version(self.ffprobe.version), "ffmpeg": _version(self.decoder.version)}
+            self.stage = "frames"
+            selection = select_and_save(self.req.video, info, self.paths, self.decoder, s.frames)
+            step.counts.update(frames_counts(info, selection))
+            self.report.decoded_frames = selection.decoded
+            self.report.selected_frames = len(selection.indices)
+        except Exception as exc:
+            error = exc
+            raise
+        finally:
+            seconds = max(0.0, self.clock() - start)
+            step.simulated = self.simulated
+            finish_step_report(step, status="failed" if error else "success", seconds=seconds, error=error)
+            write_step_report(self.paths, step)
+            self.report.steps["frames"].seconds = seconds
+        return selection
+
+    def cameras_step(self, selection: FrameSelection) -> None:
+        self.stage = "cameras"
+        start = self.clock()
+        self.report.steps["cameras"] = StepRecord(ran=True)
+        step = new_step_report("cameras", self.simulated, video_sha256=self.sha)
+        try:
+            summary = solve_cameras(self.paths, selection, self.colmap, self.settings.cameras, step)
+        finally:
+            self.report.steps["cameras"].seconds = max(0.0, self.clock() - start)
+            _counts_from_cameras(self.report, step.counts)
+        self.report.placed_images = summary.placed
+        self.report.kept_images = summary.kept
+
+    # --- after the gate ---
+
+    def remote_steps(self) -> tuple[str, ...]:
+        """Train on Modal, then clean and check in child processes (1.1, 10.6, 11.1, 11.6, 13.11, 14.10)."""
+        paths = self.paths
+        self.stage = "train"
+        run_id = new_run_id(self.report.run_ids, datetime.now(UTC), secrets.token_hex(3))
+        self.report.run_id = run_id
+        self.report.run_ids = [*self.report.run_ids, run_id]
+        self.write_report()  # the run id is recorded before the upload (10.6)
+        # Stale results of an earlier run go first, so a failed train leaves no trained.ply (11.8).
+        for stale in (paths.trained, paths.clean, *(paths.step_report(s) for s in ("train", "clean", "check"))):
+            inside(paths.root, stale).unlink(missing_ok=True)
+
+        self.train_step(run_id)
+        clean = self.child_step("clean")
+        self.report.trained_gaussians = clean.get("input")
+        self.report.cleaned_gaussians = clean.get("kept")
+        check = self.child_step("check")
+        if check.get("ok") is not True:
+            raise RuntimeError("the check child process exited with code 0 but did not accept the result")
+        self.report.artifact = Artifact(
+            path=str(paths.clean.relative_to(paths.root)),
+            sha256=check["sha256"],
+            size_bytes=int(check["size_bytes"]),
+            gaussians=int(check["gaussians"]),
+            sh_degree=int(check["sh_degree"]),
+        )
+        return (
+            f"clean splat: {paths.clean.absolute()}",
+            f"gaussians: {int(check['gaussians'])}",
+            f"report: {paths.report.absolute()}",
+        )
+
+    def train_step(self, run_id: str) -> None:
+        paths, commit = self.paths, self.req.commit_name
+        start = self.clock()
+        self.report.steps["train"] = StepRecord(ran=True)
+        step = new_step_report("train", self.simulated, video_sha256=self.sha)
+        step.settings = settings_dict(self.settings.train)
+        step.inputs = {"scene_images": "scene/images", "scene_sparse": "scene/sparse/0"}
+        step.counts["run_id"] = run_id
+        error: BaseException | None = None
+        try:
+            try:
+                modal = self.tracker.wrap(self.modal_factory())
+                # A Modal tool that can run clean and check remotely does so (AGENTS.md rule 3).
+                remote_runner = getattr(modal, "remote_child_runner", None)
+                if remote_runner is not None:
+                    runner = remote_runner(commit, run_id)
+                    self.child_runner, self.raw_child_runner = self.tracker.wrap(runner), runner
+                modal.upload_scene(paths.scene, commit, run_id)
+                result = modal.train(commit, run_id, settings_dict(self.settings.train))
+            except Exception as exc:
+                raise _train_failed(run_id, exc) from exc
+            trainer = dict(result.report) if isinstance(result.report, Mapping) else {}
+            versions = trainer.get("versions")
+            step.versions = dict(versions) if isinstance(versions, Mapping) else {}
+            step.counts = {**trainer, "run_id": run_id, "sha256": result.sha256, "downloaded_sha256": None}
+            digest = hashlib.sha256()
+            try:
+                with atomic_open(paths.trained) as f:
+                    modal.download_splat(commit, run_id, _HashingWriter(f, digest))
+                    step.counts["downloaded_sha256"] = digest.hexdigest()
+                    if digest.hexdigest() != result.sha256:
+                        # Raised inside the atomic write, so the download is unlinked (11.9).
+                        raise _DownloadMismatch
+            except _DownloadMismatch:
+                raise StageError("train", f"the download of run {run_id} did not match", ADVICE_DOWNLOAD) from None
+            except Exception as exc:
+                raise _train_failed(run_id, exc) from exc
+        except Exception as exc:
+            error = exc
+            raise
+        finally:
+            seconds = max(0.0, self.clock() - start)
+            step.simulated = self.simulated
+            finish_step_report(step, status="failed" if error else "success", seconds=seconds, error=error)
+            write_step_report(paths, step)
+            self.report.steps["train"].seconds = seconds
+
+    def child_step(self, step: Literal["clean", "check"]) -> dict:
+        """Run one child process and return the counts of the Step_Report it wrote."""
+        self.stage = step
+        start = self.clock()
+        self.report.steps[step] = StepRecord(ran=True)
+        simulated = self.simulated or bool(getattr(self.raw_child_runner, "simulated", False))
+        try:
+            code = self.child_runner.run(step, self.paths.root, simulated)
+        finally:
+            self.report.steps[step].seconds = max(0.0, self.clock() - start)
+        data = read_step_report(self.paths, step)
+        if data is not None and data.get("video_sha256") == self.sha:
+            self.child_simulated |= bool(data.get("simulated"))
+            error = data.get("error")
+            if code == 0 and data.get("status") == "success":
+                return data.get("counts") or {}
+            if code == 1 and data.get("status") == "failed" and isinstance(error, dict) and "advice" in error:
+                raise StageError(error.get("stage", step), str(error.get("description")), str(error.get("advice")))
+        # A child that exited 70, was killed or left no report: the parent records it (design).
+        how = f"was killed by signal {-code}" if code < 0 else f"exited with code {code}"
+        exc = RuntimeError(f"the {step} child process {how}")
+        report = new_step_report(step, simulated, video_sha256=self.sha)
+        report.counts["exit_code"] = code
+        finish_step_report(report, status="failed", seconds=self.report.steps[step].seconds or 0.0, error=exc)
+        write_step_report(self.paths, report)
+        raise exc
+
+
+class _DownloadMismatch(Exception):
+    pass
+
+
+class _HashingWriter:
+    """Writes to `out` and hashes the same bytes."""
+
+    def __init__(self, out: BinaryIO, digest: hashlib._Hash) -> None:
+        self.out, self.digest = out, digest
+
+    def write(self, data: bytes) -> int:
+        self.digest.update(data)
+        return self.out.write(data)
+
+
+def _train_failed(run_id: str, exc: BaseException) -> StageError:
+    message = str(exc) or type(exc).__name__
+    return StageError("train", f"training run {run_id} failed: {message}", ADVICE_TRAIN)
+
+
+def _usage(message: str) -> RunOutcome:
+    return RunOutcome(EXIT_USAGE, (), (message,))
+
+
+def run_commit(
+    req: RunRequest,
+    *,
+    outputs_root: Path,
+    tools: Tools,
+    settings: Settings,
+    env: Mapping[str, str],
+    clock: Callable[[], float] = time.monotonic,
+) -> RunOutcome:
+    """Run one commit. Exit 2 writes nothing; every other outcome writes the Report first."""
+    if not isinstance(req.commit_name, str) or COMMIT_NAME.fullmatch(req.commit_name) is None:
+        return _usage(f"--name must match {COMMIT_NAME.pattern}, got {req.commit_name!r}")
+    try:
+        paths = run_paths(Path(outputs_root), req.commit_name)
+        sha = sha256_file(Path(req.video))
+    except OSError:
+        return _usage(f"cannot read video: {req.video_arg}")
+    try:
+        state = folder_state(paths, sha)
+    except UsageError as exc:
+        return _usage(str(exc))
+
+    paths.root.mkdir(parents=True, exist_ok=True)
+    run = _Run(req, paths, tools, settings, sha, clock)
+    run.write_report()  # status null, before the frames step (2.4)
+    try:
+        if state is FolderState.CAMERAS_DONE:
+            run.reuse_cameras()
+        else:
+            if state is FolderState.REDO:
+                # Nothing of the earlier frames and cameras steps may remain (2.6).
+                for folder in (paths.frames, paths.match, paths.colmap, paths.scene):
+                    reset_dir(paths.root, folder)
+            selection = run.frames_step()
+            run.cameras_step(selection)
+
+        scene = paths.scene.absolute()
+        if req.until == "cameras":
+            run.finish("cameras_done")
+            return RunOutcome(EXIT_OK, (f"cameras done: {scene}", f"report: {paths.report.absolute()}"), ())
+
+        run.stage = "train"
+        if not approved(env):  # the one Spend_Gate check of the run (9.1)
+            run.finish("ready_to_train")
+            again = f"{ENV_VAR}=1 uv run revenant commit {shlex.quote(req.video_arg)} --name {req.commit_name}"
+            return RunOutcome(EXIT_READY, (f"ready to train: {scene}", f"to continue: {again}"), ())
+
+        lines = run.remote_steps()
+        run.finish("completed")
+        return RunOutcome(EXIT_OK, lines, ())
+    except Exception as exc:
+        run.report.failure = _failure_record(run.stage, exc)
+        run.finish("failed")
+        return RunOutcome(EXIT_FAILED, (), _failure_lines(run.stage, exc, paths))

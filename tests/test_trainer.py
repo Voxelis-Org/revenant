@@ -1,0 +1,254 @@
+"""CPU tests of the Trainer's pure parts (infra/modal/trainer.py); torch and gsplat never load."""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+
+import hypothesis.extra.numpy as hnp
+import numpy as np
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+
+from infra.modal.trainer import (
+    STOP_BUDGET,
+    STOP_LENGTH,
+    densification_end,
+    drive_steps,
+    finalize_gaussians,
+    limit_growth,
+    make_plan,
+    reset_schedule,
+)
+from pipeline.scene import TrainingScene
+from pipeline.settings import TrainSettings, settings_dict
+
+
+# Feature: commit-pipeline, Property 22: Opacity resets happen exactly at the planned steps
+@given(length=st.integers(min_value=1, max_value=100_000))
+def test_reset_schedule_matches_definition(length: int) -> None:
+    """Validates: Requirements 11.3"""
+    got = reset_schedule(length, 3000, densification_end(length))
+    end = min(15_000, math.floor(0.9 * length))
+    expected = tuple(s for s in range(1, length) if s % 3000 == 0 and s < end)
+    assert got == expected
+    assert list(got) == sorted(got)
+
+
+def test_reset_schedule_default_length() -> None:
+    assert densification_end(15_000) == 13_500
+    assert reset_schedule(15_000, 3000, densification_end(15_000)) == (3000, 6000, 9000, 12000)
+
+
+# Feature: commit-pipeline, Property 23: Training stops on the time budget
+@given(
+    steps=st.integers(min_value=1, max_value=200),
+    budget=st.floats(min_value=0, max_value=5000),
+    increments=st.lists(st.floats(min_value=0, max_value=100), min_size=201, max_size=201),
+)
+def test_drive_steps_stops_on_budget(steps: int, budget: float, increments: list[float]) -> None:
+    """Validates: Requirements 11.4"""
+    readings = [0.0]
+    for inc in increments:
+        readings.append(readings[-1] + inc)  # non-decreasing clock
+    calls: list[int] = []
+    it = iter(readings)
+
+    reached, reason = drive_steps(steps, budget, lambda: next(it), calls.append)
+
+    # reading 0 is taken before step 0; reading s + 1 right after step s
+    first = next((s for s in range(steps) if readings[s + 1] - readings[0] >= budget), None)
+    if first is not None and first + 1 < steps:
+        assert (reached, reason) == (first + 1, STOP_BUDGET)
+    else:
+        assert (reached, reason) == (steps, STOP_LENGTH)
+    assert calls == list(range(reached))
+
+
+@st.composite
+def growth_cases(draw: st.DrawFn) -> tuple[np.ndarray, np.ndarray, int]:
+    n = draw(st.integers(min_value=0, max_value=60))
+    values = st.sampled_from([-1.0, 0.0, 0.5, 1.0, 2.0]) | st.floats(-1e6, 1e6)  # many ties
+    score = draw(hnp.arrays(np.float64, n, elements=values))
+    cand = draw(hnp.arrays(np.bool_, n))
+    allowed = draw(st.integers(min_value=0, max_value=n + 5))
+    return score, cand, allowed
+
+
+# Feature: commit-pipeline, Property 25: Growth never passes the Gaussian cap
+@given(case=growth_cases(), cap_slack=st.integers(min_value=0, max_value=10))
+def test_limit_growth_keeps_the_best_candidates(case: tuple[np.ndarray, np.ndarray, int], cap_slack: int) -> None:
+    """Validates: Requirements 11.11"""
+    score, cand, allowed = case
+    keep = limit_growth(score, cand, allowed)
+
+    assert keep.dtype == np.bool_ and keep.shape == cand.shape
+    assert not np.any(keep & ~cand)  # a subset of the candidates
+    assert int(keep.sum()) == min(allowed, int(cand.sum()))
+    chosen = np.flatnonzero(keep)
+    unchosen = np.flatnonzero(cand & ~keep)
+    for i in chosen:
+        for j in unchosen:
+            assert score[i] > score[j] or (score[i] == score[j] and i < j)
+
+    # growing by the chosen ones from any n <= cap with allowed = cap - n stays within the cap
+    cap = allowed + cap_slack
+    n_now = cap - allowed
+    assert n_now + int(keep.sum()) <= cap
+
+
+# --- Property 24 (task 25.6) ------------------------------------------------------------------
+
+_F32 = st.floats(width=32, allow_nan=True, allow_infinity=True)
+_F32_FINITE = st.floats(-1e6, 1e6, width=32)
+
+
+@st.composite
+def raw_gaussians(draw: st.DrawFn) -> tuple[dict[str, np.ndarray], int]:
+    """gsplat-like float32 parameters: mostly finite, some NaN, infinities and zero quaternions."""
+    d = draw(st.integers(0, 3))
+    n = draw(st.integers(0, 12))
+    k = (d + 1) ** 2 - 1
+
+    def arr(shape: tuple[int, ...]) -> np.ndarray:
+        a = draw(hnp.arrays(np.float32, shape, elements=_F32_FINITE))
+        for _ in range(draw(st.integers(0, 3))):
+            if a.size:
+                a.reshape(-1)[draw(st.integers(0, a.size - 1))] = draw(_F32)
+        return a
+
+    quats = arr((n, 4))
+    for row in draw(st.lists(st.integers(0, max(n - 1, 0)), max_size=3)) if n else []:
+        quats[row] = 0.0
+    opacities = arr((n,))
+    if draw(st.booleans()):
+        opacities = opacities.reshape(n, 1)  # gsplat may keep a trailing axis
+    raw = {
+        "means": arr((n, 3)),
+        "scales": arr((n, 3)),
+        "quats": quats,
+        "opacities": opacities,
+        "sh0": arr((n, 1, 3)),
+        "shN": arr((n, k, 3)),
+    }
+    return raw, d
+
+
+def _expected_rows(raw: dict[str, np.ndarray]) -> np.ndarray:
+    n = raw["means"].shape[0]
+    ok = np.ones(n, dtype=bool)
+    for a in raw.values():
+        ok &= np.isfinite(a.astype(np.float64)).reshape(n, -1).all(axis=1) if a.size else True
+    norm = np.linalg.norm(raw["quats"].astype(np.float64), axis=1)
+    return ok & (norm > 0)
+
+
+# Feature: commit-pipeline, Property 24: Written Gaussians are finite and have unit rotations
+@given(case=raw_gaussians())
+def test_finalized_gaussians_are_finite_with_unit_rotations(case: tuple[dict[str, np.ndarray], int]) -> None:
+    raw, d = case
+    keep = _expected_rows(raw)
+    n = len(keep)
+    if not keep.any():
+        with pytest.raises(ValueError, match="no Gaussian with all-finite properties remains"):
+            finalize_gaussians(raw, d)
+        return
+    g, dropped = finalize_gaussians(raw, d)
+    kept = int(keep.sum())
+    assert dropped == n - kept
+    assert len(g.positions) == kept
+    for name in ("positions", "normals", "f_dc", "f_rest", "opacity", "scales", "rotations"):
+        value = getattr(g, name)
+        assert value.dtype == np.float32 and np.isfinite(value).all(), name
+    norms = np.linalg.norm(g.rotations.astype(np.float64), axis=1)
+    assert np.all(np.abs(norms - 1.0) <= 1e-5)
+    assert np.array_equal(g.positions, raw["means"][keep])
+    assert np.array_equal(g.opacity, raw["opacities"].reshape(n)[keep])
+    assert np.array_equal(g.f_dc, raw["sh0"][keep, 0, :])
+    k = (d + 1) ** 2 - 1
+    assert g.f_rest.shape == (kept, 3, k)
+    assert np.array_equal(g.f_rest, raw["shN"][keep].transpose(0, 2, 1))
+    assert np.array_equal(g.normals, np.zeros((kept, 3), dtype=np.float32))
+    if d == 3:
+        assert 3 * k == 45
+
+
+def test_finalize_refuses_wrong_shapes() -> None:
+    raw = {
+        "means": np.zeros((2, 3), np.float32),
+        "scales": np.zeros((2, 3), np.float32),
+        "quats": np.ones((2, 4), np.float32),
+        "opacities": np.zeros(2, np.float32),
+        "sh0": np.zeros((2, 1, 3), np.float32),
+        "shN": np.zeros((2, 3, 3), np.float32),  # degree 1 needs (2, 3, 3); degree 3 needs (2, 15, 3)
+    }
+    finalize_gaussians(raw, 1)
+    with pytest.raises(ValueError, match="shN has shape"):
+        finalize_gaussians(raw, 3)
+
+
+# --- make_plan (task 25.7) --------------------------------------------------------------------
+
+
+def tiny_scene(centres: np.ndarray, n_points: int = 4) -> TrainingScene:
+    n = len(centres)
+    w2c = np.tile(np.eye(4), (n, 1, 1))
+    w2c[:, :3, 3] = -centres  # identity rotations: centre = -t
+    return TrainingScene(
+        names=tuple(f"{i:06d}.jpg" for i in range(n)),
+        image_paths=tuple(Path(f"/scene/images/{i:06d}.jpg") for i in range(n)),
+        K=np.tile(np.array([[50.0, 0, 16], [0, 50.0, 12], [0, 0, 1]]), (n, 1, 1)),
+        world_to_cam=w2c,
+        sizes=np.tile([32, 24], (n, 1)),
+        points_xyz=np.zeros((n_points, 3)),
+        points_rgb=np.zeros((n_points, 3), dtype=np.uint8),
+    )
+
+
+CENTRES = np.array([[0.0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 2, 0], [100, 0, 0]])
+
+
+def test_make_plan_defaults() -> None:
+    plan = make_plan(settings_dict(TrainSettings()), tiny_scene(CENTRES))
+    assert (plan.l1_weight, plan.ssim_weight) == (0.8, 0.2)
+    assert plan.steps == 15_000
+    assert plan.densify_end == 13_500
+    assert plan.reset_steps == (3000, 6000, 9000, 12000)
+    assert plan.gaussian_cap == 3_000_000
+    assert plan.time_budget_s == 3300.0
+    assert plan.sh_degree == 3 and plan.sh_interval == 1000
+    assert plan.reset_opacity == 0.01
+    # Median centre (0, 0, 0); the camera at 100 is beyond 5x the median distance 1.
+    assert plan.extent == pytest.approx(2.2)
+    assert plan.lrs["means"] == 1.6e-4 and plan.lrs["means_final_share"] == 0.01
+
+
+@pytest.mark.parametrize(
+    ("steps", "end", "resets"),
+    [(1, 0, ()), (3001, 2700, ()), (7000, 6300, (3000, 6000)), (30_000, 15_000, (3000, 6000, 9000, 12000))],
+)
+def test_make_plan_densification_end_and_resets(steps: int, end: int, resets: tuple[int, ...]) -> None:
+    plan = make_plan({"steps": steps}, tiny_scene(CENTRES))
+    assert plan.densify_end == end
+    assert plan.reset_steps == resets
+
+
+def test_make_plan_takes_the_given_settings() -> None:
+    plan = make_plan({"steps": 500, "gaussian_cap": 1234, "l1_weight": 0.7, "seed": 9}, tiny_scene(CENTRES))
+    assert (plan.steps, plan.gaussian_cap, plan.l1_weight, plan.seed) == (500, 1234, 0.7, 9)
+
+
+@pytest.mark.parametrize(
+    ("settings", "scene", "message"),
+    [
+        ({"nonsense": 1}, tiny_scene(CENTRES), "unknown train settings: nonsense"),
+        ({"steps": 0}, tiny_scene(CENTRES), "at least 1 step"),
+        ({}, tiny_scene(np.zeros((0, 3))), "no images"),
+        ({}, tiny_scene(CENTRES, n_points=0), "no 3D points"),
+        ({}, tiny_scene(np.zeros((3, 3))), "the scene extent is 0.0"),
+    ],
+)
+def test_make_plan_refusals(settings: dict, scene: TrainingScene, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        make_plan(settings, scene)
