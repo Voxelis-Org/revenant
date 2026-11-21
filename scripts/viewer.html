@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Revenant preview</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { color-scheme: dark; --bg:#0d0f12; --panel:#15181d; --line:#262a31; --dim:#8a919c; --accent:#7fd18b; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, -apple-system, sans-serif; background:var(--bg); color:#e6e8eb;
+         display:grid; grid-template-columns: 320px 1fr; height:100vh; }
+  aside { background:var(--panel); border-right:1px solid var(--line); overflow:auto; padding:16px; }
+  h1 { font-size:18px; margin:0 0 2px; } h1 span { color:var(--accent); }
+  .sub { color:var(--dim); font-size:12px; margin-bottom:14px; }
+  h2 { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--dim); margin:18px 0 6px; }
+  a { color:inherit; }
+  .item { display:block; padding:7px 9px; border-radius:6px; text-decoration:none; margin-bottom:3px; }
+  .item:hover { background:#1d2127; } .item.on { background:#23303a; }
+  .badge { font-size:11px; padding:1px 6px; border-radius:9px; background:#2a2f37; color:var(--dim); float:right; }
+  .badge.completed, .badge.diff { background:#1f3a26; color:var(--accent); }
+  .badge.failed, .badge.no_diff { background:#3d2222; color:#f08a8a; }
+  table { width:100%; border-collapse:collapse; } td { padding:3px 0; border-bottom:1px solid var(--line); }
+  td:last-child { text-align:right; font-variant-numeric:tabular-nums; }
+  .err { color:#f08a8a; white-space:pre-wrap; }
+  .note { color:var(--dim); font-size:12px; }
+  .strip { display:grid; grid-template-columns:repeat(3,1fr); gap:4px; }
+  .strip img { width:100%; aspect-ratio:16/9; object-fit:cover; border-radius:3px; cursor:pointer; }
+  .legend div { display:flex; align-items:center; gap:8px; margin:4px 0; }
+  .sw { width:14px; height:14px; border-radius:3px; display:inline-block; }
+  .tabs { position:absolute; top:12px; left:12px; display:flex; gap:4px; z-index:5; }
+  .tabs button { background:#000b; color:#e6e8eb; border:1px solid var(--line); padding:6px 12px; border-radius:6px; cursor:pointer; font:inherit; }
+  .tabs button.on { background:#23303a; border-color:#3b4f5e; }
+  main { position:relative; }
+  #view { position:absolute; inset:0; }
+  #hud { position:absolute; left:12px; bottom:12px; background:#000a; padding:6px 10px; border-radius:6px;
+         font-size:12px; color:var(--dim); pointer-events:none; z-index:5; }
+  #big { position:absolute; inset:24px; display:none; background:#000d; border-radius:8px; z-index:6; }
+  #big img { width:100%; height:100%; object-fit:contain; }
+  svg.loss { width:100%; height:90px; background:#111418; border-radius:4px; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
+  "@mkkellogg/gaussian-splats-3d": "https://cdn.jsdelivr.net/npm/@mkkellogg/gaussian-splats-3d@0.4.7/build/gaussian-splats-3d.module.js"
+} }
+</script>
+</head>
+<body>
+<aside>
+  <h1><span>Revenant</span> preview</h1>
+  <div class="sub">git for places: local results in outputs/</div>
+  <h2>Commits</h2><div id="commits"></div>
+  <h2>Diffs</h2><div id="diffs"></div>
+  <div id="detail"></div>
+</aside>
+<main><div class="tabs" id="tabs"></div><div id="view"></div><div id="hud"></div><div id="big"><img alt=""></div></main>
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+
+const route = location.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+const page = route[0] || "", key = route[1] || null;
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "—").replace(/[&<>"]/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const num = (v) => (v == null ? "—" : typeof v === "number" ? v.toLocaleString() : esc(v));
+const pct = (v) => (v == null ? "—" : (100 * v).toFixed(1) + " %");
+const enc = encodeURIComponent;
+
+const [commits, diffs] = await Promise.all([fetch("/api/commits").then((r) => r.json()), fetch("/api/diffs").then((r) => r.json())]);
+$("#commits").innerHTML = commits.map((c) =>
+  `<a class="item ${page === "c" && c.name === key ? "on" : ""}" href="/c/${enc(c.name)}">${esc(c.name)}
+   <span class="badge ${esc(c.status)}">${esc(c.status)}</span></a>`).join("") || `<div class="note">no commits yet</div>`;
+$("#diffs").innerHTML = diffs.map((d) =>
+  `<a class="item ${page === "d" && d.id === key ? "on" : ""}" href="/d/${enc(d.id)}">${esc(d.older)} → ${esc(d.newer)}
+   <span class="badge ${esc(d.status)}">${d.status === "diff" ? "diff" : "no diff"}</span></a>`).join("") ||
+  `<div class="note">none yet: <code>revenant diff &lt;older&gt; &lt;newer&gt;</code></div>`;
+if (!page && diffs.length) location.replace(`/d/${enc(diffs[0].id)}`);
+else if (!page && commits.length) location.replace(`/c/${enc(commits[0].name)}`);
+
+let viewer = null, renderer = null;
+// WASD fly: W/S forward and back, A/D sideways, Q/E down and up, Shift faster. The orbit target
+// moves with the camera, so dragging still orbits around what is in front of you.
+const held = new Set();
+const FLY_KEYS = ["KeyW", "KeyA", "KeyS", "KeyD", "KeyQ", "KeyE"];
+addEventListener("keydown", (e) => {
+  if (e.target.closest && e.target.closest("input, textarea")) return;
+  if (FLY_KEYS.includes(e.code)) { held.add(e.code); e.preventDefault(); }
+  if (e.key === "Shift") held.add("Shift");
+});
+addEventListener("keyup", (e) => { held.delete(e.code); if (e.key === "Shift") held.delete("Shift"); });
+addEventListener("blur", () => held.clear());
+let flyLast = performance.now(), flySpeed = 1;
+function flyLoop(now) {
+  const dt = Math.min(0.1, (now - flyLast) / 1000); flyLast = now;
+  const cam = viewer && viewer.camera, ctl = viewer && viewer.controls;
+  if (cam && ctl && held.size && FLY_KEYS.some((k) => held.has(k))) {
+    const fwd = new THREE.Vector3(); cam.getWorldDirection(fwd);
+    const up = cam.up.clone().normalize();
+    const right = new THREE.Vector3().crossVectors(fwd, up).normalize();
+    const move = new THREE.Vector3();
+    if (held.has("KeyW")) move.add(fwd); if (held.has("KeyS")) move.sub(fwd);
+    if (held.has("KeyD")) move.add(right); if (held.has("KeyA")) move.sub(right);
+    if (held.has("KeyE")) move.add(up); if (held.has("KeyQ")) move.sub(up);
+    if (move.lengthSq() > 0) {
+      move.normalize().multiplyScalar(flySpeed * (held.has("Shift") ? 3 : 1) * dt);
+      cam.position.add(move); ctl.target.add(move);
+    }
+  }
+  requestAnimationFrame(flyLoop);
+}
+requestAnimationFrame(flyLoop);
+async function firstCamera(commit) {
+  const s = await (await fetch(`/api/${enc(commit)}/sparse`)).json();
+  const p = s.cameras.slice(0, 3), f = s.forward.slice(0, 3);
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < s.cameras.length; i++) { lo[i % 3] = Math.min(lo[i % 3], s.cameras[i]); hi[i % 3] = Math.max(hi[i % 3], s.cameras[i]); }
+  const span = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) || 1;
+  return { s, p, look: [p[0] + f[0], p[1] + f[1], p[2] + f[2]], span };
+}
+async function showSplat(url, cam, label) {
+  if (viewer) { await viewer.dispose(); viewer = null; }
+  $("#view").innerHTML = "";
+  flySpeed = 0.25 * (cam.span || 1); // the camera path's size per 4 s
+  const GS = await import("@mkkellogg/gaussian-splats-3d");
+  viewer = new GS.Viewer({ rootElement: $("#view"), cameraUp: [0, -1, 0], initialCameraPosition: cam.p,
+    initialCameraLookAt: cam.look, sharedMemoryForWorkers: false, gpuAcceleratedSort: false });
+  $("#hud").textContent = `loading ${label} …`;
+  await viewer.addSplatScene(url, { format: GS.SceneFormat.Ply, showLoadingUI: true, progressiveLoad: false });
+  viewer.start();
+  $("#hud").textContent = `${label} · drag to orbit, scroll to zoom, right-drag to pan · W A S D to move, Q / E down / up, Shift faster`;
+}
+
+function lossChart(log) {
+  if (!Array.isArray(log) || log.length < 2) return "";
+  const pts = log.map((e) => (Array.isArray(e) ? e : [e.step, e.loss])).filter((e) => e[1] != null);
+  const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = 0, y1 = Math.max(...ys);
+  const d = pts.map((p, i) => `${i ? "L" : "M"}${(300 * (p[0] - x0) / (x1 - x0 || 1)).toFixed(1)},${(85 - 80 * (p[1] - y0) / (y1 - y0 || 1)).toFixed(1)}`).join("");
+  return `<h2>Training loss</h2><svg class="loss" viewBox="0 0 300 90" preserveAspectRatio="none"><path d="${d}" fill="none" stroke="#7fd18b" stroke-width="1.5"/></svg>
+    <div class="note">step ${x0.toLocaleString()} → ${x1.toLocaleString()}, loss ${ys[0].toFixed(3)} → ${ys[ys.length - 1].toFixed(3)}</div>`;
+}
+
+if (page === "c" && key) {
+  const r = await (await fetch(`/api/${enc(key)}/report`)).json();
+  const steps = r.steps || {};
+  const secs = (s) => (steps[s] && steps[s].seconds != null ? steps[s].seconds.toFixed(1) + " s" + (steps[s].from_earlier_run ? "*" : "") : "—");
+  let html = `<h2>Report</h2><table>
+    <tr><td>status</td><td>${esc(r.status)}</td></tr>
+    <tr><td>video</td><td>${esc(r.video_name)}</td></tr>
+    <tr><td>duration</td><td>${r.duration_s != null ? r.duration_s.toFixed(1) + " s" : "—"}</td></tr>
+    <tr><td>decoded frames</td><td>${num(r.decoded_frames)}</td></tr>
+    <tr><td>selected frames</td><td>${num(r.selected_frames)}</td></tr>
+    <tr><td>placed images</td><td>${num(r.placed_images)}</td></tr>
+    <tr><td>kept images</td><td>${num(r.kept_images)}</td></tr>
+    <tr><td>trained gaussians</td><td>${num(r.trained_gaussians)}</td></tr>
+    <tr><td>cleaned gaussians</td><td>${num(r.cleaned_gaussians)}</td></tr>
+    <tr><td>run id</td><td>${esc(r.run_id)}</td></tr>
+    <tr><td>simulated</td><td>${esc(r.simulated)}</td></tr></table>
+    <h2>Seconds per step</h2><table>${["frames","cameras","train","clean","check"].map((s) =>
+      `<tr><td>${s}</td><td>${secs(s)}</td></tr>`).join("")}</table>
+    <div class="note">* from the earlier run whose result was reused</div>`;
+  html += lossChart(r.loss_log);
+  if (r.dropped_names && r.dropped_names.length)
+    html += `<h2>Dropped by the solve check</h2><div class="note">${r.dropped_names.map(esc).join(", ")}</div>`;
+  if (r.failure) html += `<h2>Failure</h2><div class="err">${esc(r.failure.stage)}: ${esc(r.failure.description)}</div>`;
+  $("#detail").innerHTML = html;
+
+  if (commits.find((c) => c.name === key)?.has_splat) {
+    await showSplat(`/files/${enc(key)}/splat/clean.ply`, await firstCamera(key), "trained splat (clean.ply)");
+  } else if (r.kept_images) await showSparse(key);
+  else $("#hud").textContent = "nothing to show yet for this commit";
+}
+
+if (page === "d" && key) {
+  const r = await (await fetch(`/api/diff/${enc(key)}`)).json();
+  const c = r.counts || {}, g = r.registration || {};
+  let html = `<h2>Diff</h2><table>
+    <tr><td>older</td><td><a href="/c/${enc(r.older)}">${esc(r.older)}</a></td></tr>
+    <tr><td>newer</td><td><a href="/c/${enc(r.newer)}">${esc(r.newer)}</a></td></tr>
+    <tr><td>status</td><td>${r.status === "diff" ? "diff shown" : "no diff"}</td></tr>
+    <tr><td>seconds (Modal)</td><td>${r.seconds != null ? r.seconds.toFixed(0) + " s" : "—"}</td></tr></table>`;
+  if (r.status === "diff") {
+    const regions = c.region_counts || {};
+    html += `<h2>Legend</h2><div class="legend">
+      <div><span class="sw" style="background:#1aff4d"></span>added (in ${esc(r.newer)} only): ${num(regions.added)} objects, ${num(c.added)} splats</div>
+      <div><span class="sw" style="background:#ff1f33"></span>removed (gone since ${esc(r.older)}): ${num(regions.removed)} objects, ${num(c.removed)} splats</div>
+      <div><span class="sw" style="background:#8c8c8c"></span>unfilmed (the newer video never looked): ${num(c.unfilmed)}</div>
+      <div><span class="sw" style="background:linear-gradient(90deg,#a66,#6a6,#66a)"></span>everything else: ${esc(r.newer)} as filmed</div></div>
+      <div class="note">floaters left out: ${num(c.floaters_older)} older, ${num(c.floaters_newer)} newer</div>`;
+  } else html += `<h2>Why there is no diff</h2><div class="err">${esc(r.reason)}</div>
+      <div class="note">The newer commit's own splat is shown instead.</div>`;
+  const fine = c.fine_alignment || {}, placed = (r.placed || {}).train || {};
+  html += `<h2>Alignment</h2><table>
+    <tr><td>older images in the joint solve</td><td>${num(g.joint_older)} / ${num(g.older_images)}</td></tr>
+    <tr><td>newer frames placed (joint solve)</td><td>${num((g.placed || {}).scene_images)}</td></tr>
+    <tr><td>camera fit error, older</td><td>${pct(g.rms_older_share)}</td></tr>
+    <tr><td>camera fit error, newer</td><td>${pct(g.rms_newer_share)}</td></tr>
+    <tr><td>fine alignment (ICP)</td><td>${fine.applied ? `${(fine.turn_deg ?? 0).toFixed(2)}°` : "not needed"}</td></tr>
+    <tr><td>older surface seen again</td><td>${pct(c.seen_again_share)}</td></tr>
+    <tr><td>… of it unchanged</td><td>${pct(c.same_share)}</td></tr>
+    <tr><td>newer splat (trained in the older frame)</td><td>${num(placed.gaussians)}</td></tr>
+    <tr><td>mapper</td><td>${esc(g.mapper_used)}</td></tr></table>`;
+  $("#detail").innerHTML = html;
+
+  const cam = await firstCamera(r.older);
+  const views = r.status === "diff"
+    ? [["Diff", `/dfiles/${enc(key)}/diff.ply`, "diff (in the older commit's frame)"],
+       [`Older: ${r.older}`, `/dfiles/${enc(key)}/older_shown.ply`, `${r.older} (older)`],
+       [`Newer: ${r.newer}`, `/dfiles/${enc(key)}/newer_aligned.ply`, `${r.newer} (newer, in the older frame)`]]
+    : [[`Newer: ${r.newer}`, `/files/${enc(r.newer)}/splat/clean.ply`, `${r.newer} (its own splat; no diff)`]];
+  const own = r.status === "diff" ? cam : await firstCamera(r.newer);
+  $("#tabs").innerHTML = views.map((v, i) => `<button data-i="${i}" class="${i ? "" : "on"}">${esc(v[0])}</button>`).join("");
+  document.querySelectorAll("#tabs button").forEach((b) => (b.onclick = async () => {
+    document.querySelectorAll("#tabs button").forEach((x) => x.classList.toggle("on", x === b));
+    const v = views[+b.dataset.i];
+    await showSplat(v[1], own, v[2]);
+  }));
+  await showSplat(views[0][1], own, views[0][2]);
+}
+
+async function showSparse(name) {
+  $("#hud").textContent = "loading camera solve …";
+  const s = await (await fetch(`/api/${enc(name)}/sparse`)).json();
+  const el = $("#view");
+  renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(devicePixelRatio);
+  el.appendChild(renderer.domElement);
+  const scene = new THREE.Scene(); scene.background = new THREE.Color(0x0d0f12);
+  const camera = new THREE.PerspectiveCamera(60, 1, 0.01, 1000);
+  camera.up.set(0, -1, 0); // COLMAP: y points down
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(s.points, 3));
+  g.setAttribute("color", new THREE.Float32BufferAttribute(s.colors.map((v) => v / 255), 3));
+  scene.add(new THREE.Points(g, new THREE.PointsMaterial({ size: 0.012, vertexColors: true })));
+  const c = s.cameras, f = s.forward, n = c.length / 3;
+  const path = new THREE.BufferGeometry(); path.setAttribute("position", new THREE.Float32BufferAttribute(c, 3));
+  scene.add(new THREE.Line(path, new THREE.LineBasicMaterial({ color: 0x7fd18b })));
+  const rays = [];
+  for (let i = 0; i < n; i++) for (const t of [0, 0.15]) rays.push(c[3*i] + t*f[3*i], c[3*i+1] + t*f[3*i+1], c[3*i+2] + t*f[3*i+2]);
+  const rg = new THREE.BufferGeometry(); rg.setAttribute("position", new THREE.Float32BufferAttribute(rays, 3));
+  scene.add(new THREE.LineSegments(rg, new THREE.LineBasicMaterial({ color: 0xf0c060 })));
+  const med = (a, k) => { const v = []; for (let i = k; i < a.length; i += 3) v.push(a[i]); v.sort((x, y) => x - y); return v[v.length >> 1]; };
+  const target = new THREE.Vector3(med(s.points, 0), med(s.points, 1), med(s.points, 2));
+  const c0 = new THREE.Vector3(c[0], c[1], c[2]);
+  camera.position.copy(c0.clone().sub(target).multiplyScalar(1.6).add(target));
+  const controls = new OrbitControls(camera, renderer.domElement); controls.target.copy(target); controls.update();
+  const resize = () => { const w = el.clientWidth, h = el.clientHeight; renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix(); };
+  addEventListener("resize", resize); resize();
+  renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+  $("#hud").textContent = `camera solve: ${s.total_points.toLocaleString()} points, ${n} cameras (green path, yellow = view direction) · no trained splat yet`;
+  const pick = s.names.filter((_, i) => i % Math.max(1, Math.floor(n / 12)) === 0).slice(0, 12);
+  $("#detail").insertAdjacentHTML("beforeend", `<h2>Frames (scene/images)</h2><div class="strip">${pick.map((nm) =>
+    `<img loading="lazy" src="/files/${enc(name)}/scene/images/${enc(nm)}" title="${esc(nm)}">`).join("")}</div>`);
+  document.querySelectorAll(".strip img").forEach((im) => im.onclick = () => { $("#big img").src = im.src; $("#big").style.display = "block"; });
+  $("#big").onclick = () => ($("#big").style.display = "none");
+}
+</script>
+</body>
+</html>
