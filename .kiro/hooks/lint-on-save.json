@@ -1,0 +1,13 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "lint-on-save",
+      "description": "Run ruff --fix and ruff format on a Python file after it is saved",
+      "trigger": "PostFileSave",
+      "matcher": "\\.py$",
+      "action": { "type": "command", "command": "bash scripts/hooks/lint_on_save.sh \"{{filePath}}\"" },
+      "timeout": 60
+    }
+  ]
+}

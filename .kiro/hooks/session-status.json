@@ -1,0 +1,12 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "session-status",
+      "description": "Print unchecked tasks from .kiro/specs/*/tasks.md (max 15 lines) at session start",
+      "trigger": "SessionStart",
+      "action": { "type": "command", "command": "bash scripts/hooks/session_status.sh" },
+      "timeout": 20
+    }
+  ]
+}

@@ -1,0 +1,46 @@
+# Tech
+
+## Stack
+
+- **Python 3.11**, managed with **uv** (`uv sync`, `uv run ...`). Lockfile committed.
+- **ffmpeg** to probe and decode video (pipe raw frames; never trust the container's fps blindly).
+- **COLMAP 4.2.1, CPU only** for cameras: `feature_extractor`, `sequential_matcher`,
+  `view_graph_calibrator`, `global_mapper` (fall back to `mapper` if it gives up),
+  `image_undistorter`. The same version runs on this Mac (Homebrew) and in Modal.
+- **gsplat 1.5.3** (Apache-2.0) on a **Modal GPU** for training. Modal app `revenant-recon`.
+  torch 2.6.0 + CUDA 12.4. Build gsplat's CUDA kernels at image build time, hash-checked,
+  so no job JIT-compiles.
+- **numpy** for everything on the CPU side; scipy only where a KD-tree is needed.
+- **pytest + Hypothesis** for tests; **ruff** for lint and format.
+
+## Pipeline steps (CPU unless marked)
+
+1. probe: duration, size, fps, rotation; refuse clips over the length limit.
+2. frame_select: score every frame at 320 px (Laplacian sharpness, change, contrast),
+   trim still ends, drop jolts, spread picks by motion, mask what is fixed to the camera.
+3. colmap: SIFT on equalised grey copies, sequential matching (overlap 15-25), global mapper,
+   keep the largest model, undistort to pinhole `scene/sparse/0` + `scene/images`.
+4. solve_check: drop images not tied to the main group (pairs sharing < 30 points).
+5. align: level and centre the scene (rigid, scale 1).
+6. train (**GPU**): gsplat, SfM init, L1 + 0.2 SSIM, writes a standard 3DGS PLY.
+7. cleanup: drop non-finite, near-invisible (opacity < 0.005) and isolated splats;
+   refuse to remove more than 70 %.
+
+Details, defaults and known failure cases: `docs/reconstruction-notes.md`.
+
+## Rules for code
+
+- Pure functions on arrays; tools (ffmpeg, COLMAP, GPU render) are injected so tests run
+  on CPU with fakes. torch and gsplat are imported inside functions only.
+- Files written atomically (temp file, then `os.replace`).
+- Every step writes a small JSON report: inputs, settings, counts, seconds, versions.
+- Failures users can hit raise an error with a stage name and plain capture advice.
+- Thresholds live in frozen dataclasses with a comment saying where the value came from.
+- Pin every version (apt, pip, git SHAs) in `infra/modal/`.
+
+## Cost and safety
+
+- Modal runs spend money: nothing runs without `REVENANT_APPROVED_SPEND=1`, checked
+  on the local side before any image builds.
+- Secrets come from the environment or Modal Secrets, never from code or logs.
+- `scripts/check.sh` (ruff + pytest) must pass before a commit.

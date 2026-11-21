@@ -1,0 +1,12 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "check-after-task",
+      "description": "Run scripts/check.sh after a spec task and print only the failing lines",
+      "trigger": "PostTaskExec",
+      "action": { "type": "command", "command": "bash scripts/hooks/check_after_task.sh" },
+      "timeout": 300
+    }
+  ]
+}

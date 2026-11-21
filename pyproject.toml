@@ -1,0 +1,47 @@
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "revenant"
+version = "0.1.0"
+description = "Git for places: videos of a place as commits, Gaussian splat diffs"
+requires-python = ">=3.11,<3.12"
+license = "MIT"
+dependencies = [
+    "numpy==2.2.6",
+    "scipy==1.15.3",
+    "pillow==12.3.0",
+    "modal==1.6.4",
+]
+
+[project.scripts]
+revenant = "pipeline.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "hypothesis>=6",
+    "ruff>=0.8",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["pipeline", "infra"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+# Spec documents are not code: ruff 0.17 also formats Python blocks inside Markdown.
+extend-exclude = [".kiro/specs"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "needs_ffmpeg: needs the real ffmpeg and ffprobe binaries",
+    "needs_colmap: needs the real colmap 4.2.1 binary",
+    "slow: full-size memory test, runs only with REVENANT_SLOW_TESTS=1",
+    "desk_video: real desk video, runs only with REVENANT_DESK_VIDEO set",
+]

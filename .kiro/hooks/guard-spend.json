@@ -1,0 +1,13 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "guard-spend",
+      "description": "Block modal run/deploy/serve without REVENANT_APPROVED_SPEND=1, and writes to .env files or of API-key-like strings",
+      "trigger": "PreToolUse",
+      "matcher": "^(execute_bash|execute_pwsh|fs_write|str_replace)$",
+      "action": { "type": "command", "command": "python3 scripts/hooks/guard_spend.py" },
+      "timeout": 10
+    }
+  ]
+}
