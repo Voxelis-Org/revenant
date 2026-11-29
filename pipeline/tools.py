@@ -138,6 +138,7 @@ class Tools:
     modal_factory: Callable[[], ModalTool]  # called only after the Spend_Gate passes
     child_runner: ChildRunner
     kdtree_factory: KDTreeFactory = scipy_kdtree
+    local_train: Callable[[Path, Path, dict], dict] | None = None
 
 
 class UsageTracker:

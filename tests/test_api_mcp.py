@@ -20,7 +20,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from PIL import Image
 
-from api import mcp, store
+from api import history, mcp, store
 from tests.test_api_history import DESK
 from tests.test_api_store import make_commit, make_diff
 
@@ -70,7 +70,8 @@ def test_initialize_echoes_a_supported_version(server: mcp.McpServer, asked: str
     result = call(server, "initialize", {"protocolVersion": asked, "capabilities": {}})["result"]
     assert result["protocolVersion"] == asked
     assert result["serverInfo"]["name"] == "revenant"
-    assert set(result["capabilities"]) == {"tools", "prompts"}
+    assert set(result["capabilities"]) == {"tools", "prompts", "resources"}
+    assert result["capabilities"]["resources"] == {"subscribe": False, "listChanged": False}
     assert "unfilmed" in result["instructions"]
 
 
@@ -82,7 +83,7 @@ def test_initialize_answers_the_newest_version_otherwise(server: mcp.McpServer, 
 
 def test_ping_unknown_method_and_bad_params(server: mcp.McpServer) -> None:
     assert call(server, "ping")["result"] == {}
-    assert call(server, "resources/list")["error"]["code"] == mcp.METHOD_NOT_FOUND
+    assert call(server, "resources/subscribe", {"uri": mcp.PLACES_URI})["error"]["code"] == mcp.METHOD_NOT_FOUND
     out = server.handle({"jsonrpc": "2.0", "id": "x", "method": "ping", "params": [1]})
     assert out == {
         "jsonrpc": "2.0",
@@ -116,7 +117,20 @@ json_values = st.recursive(
     lambda inner: st.lists(inner, max_size=3) | st.dictionaries(st.text(max_size=8), inner, max_size=4),
     max_leaves=10,
 )
-methods = st.sampled_from(["initialize", "ping", "tools/list", "tools/call", "prompts/list", "prompts/get", "nope"])
+methods = st.sampled_from(
+    [
+        "initialize",
+        "ping",
+        "tools/list",
+        "tools/call",
+        "prompts/list",
+        "prompts/get",
+        "resources/list",
+        "resources/templates/list",
+        "resources/read",
+        "nope",
+    ]
+)
 requests = st.fixed_dictionaries(
     {"jsonrpc": st.just("2.0") | json_values, "method": methods | json_values},
     optional={"id": st.integers() | st.text(max_size=4) | json_values, "params": json_values},
@@ -255,6 +269,146 @@ def test_capture_advice_and_prompts(server: mcp.McpServer) -> None:
     assert call(server, "prompts/get", {"name": "other"})["error"]["code"] == mcp.INVALID_PARAMS
 
 
+def test_what_changed_carries_the_caution_hints(tmp_path: Path) -> None:
+    from tests.test_api_history import HINTED
+
+    build_outputs(tmp_path, sheet_size=(32, 18))
+    make_diff(tmp_path, "a", "c", counts=HINTED["counts"], registration=HINTED["registration"])
+    server = mcp.McpServer(tmp_path, log=lambda _line: None)
+    result = tool(server, "what_changed", older="a", newer="c")
+    assert result["isError"] is False
+    s = result["structuredContent"]
+    assert s["regions"][1]["cautions"][0].startswith("Region 2 (added) may be region 1 moved")
+    assert s["cautions"][0].startswith("Only 55.0 %")
+    assert history.CAUTION_HEADER in text_of(result)
+    assert "    Region 3 may be noise or a fragment" in text_of(result)
+    desk = tool(server, "what_changed", older="a", newer="b")
+    assert history.CAUTION_NONE in text_of(desk)
+    assert all(g["cautions"] == [] for g in desk["structuredContent"]["regions"])
+
+
+# --- resources -----------------------------------------------------------------------------------
+
+
+def read(server: mcp.McpServer, uri: object) -> dict:
+    return call(server, "resources/read", {"uri": uri})
+
+
+def test_resources_list_and_templates(server: mcp.McpServer) -> None:
+    listed = call(server, "resources/list")["result"]["resources"]
+    by_uri = {r["uri"]: r for r in listed}
+    assert list(by_uri) == [
+        "revenant://places",
+        "revenant://place/desk/log",
+        "revenant://commit/a",
+        "revenant://commit/b",
+        "revenant://commit/c",
+        "revenant://commit/loose",
+        "revenant://diff/a/b",
+        "revenant://diff/a/b/sheet/000087",
+        "revenant://diff/a/b/sheet/000295",
+        "revenant://diff/b/c",  # no_diff: no sheets
+    ]
+    assert by_uri["revenant://places"]["mimeType"] == "application/json"
+    assert by_uri["revenant://place/desk/log"]["mimeType"] == "text/plain"
+    assert by_uri["revenant://diff/a/b/sheet/000087"]["mimeType"] == "image/jpeg"
+    assert all({"uri", "name", "mimeType"} <= set(r) for r in listed)
+    templates = call(server, "resources/templates/list")["result"]["resourceTemplates"]
+    assert [t["uriTemplate"] for t in templates] == [
+        "revenant://place/{place}/log",
+        "revenant://commit/{commit}",
+        "revenant://diff/{older}/{newer}",
+        "revenant://diff/{older}/{newer}/sheet/{sheet}",
+    ]
+    for r in listed:  # everything listed can be read, with the listed type
+        content = read(server, r["uri"])["result"]["contents"]
+        assert len(content) == 1 and content[0]["uri"] == r["uri"] and content[0]["mimeType"] == r["mimeType"]
+
+
+def test_resources_read_each_kind(server: mcp.McpServer) -> None:
+    places = json.loads(read(server, "revenant://places")["result"]["contents"][0]["text"])
+    assert places == tool(server, "list_places")["structuredContent"]
+    log = read(server, "revenant://place/desk/log")["result"]["contents"][0]
+    assert log["text"] == text_of(tool(server, "place_log", place="desk"))
+    card = json.loads(read(server, "revenant://commit/a")["result"]["contents"][0]["text"])
+    assert card == tool(server, "show_commit", commit="a")["structuredContent"]
+    diff = json.loads(read(server, "revenant://diff/a/b")["result"]["contents"][0]["text"])
+    assert diff == tool(server, "what_changed", older="a", newer="b")["structuredContent"]
+    assert diff["regions"][0]["cautions"] == []
+    for uri in ("revenant://diff/a/b/sheet/000087", "revenant://diff/a/b/sheet/000087.png"):
+        sheet = read(server, uri)["result"]["contents"][0]
+        assert sheet["mimeType"] == "image/jpeg" and "text" not in sheet
+        with Image.open(io.BytesIO(base64.b64decode(sheet["blob"]))) as im:
+            assert im.format == "JPEG" and max(im.size) <= mcp.MAX_EDGE
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "revenant://nowhere",
+        "revenant://place/nowhere/log",
+        "revenant://place/desk",
+        "revenant://place/../log",
+        "revenant://place/desk/log/",
+        "revenant://commit/missing",
+        "revenant://commit/..",
+        "revenant://commit/a/../../etc",
+        "revenant://commit/%2e%2e",
+        "revenant://commit/A",
+        "revenant://diff/a/c",
+        "revenant://diff/a/a",
+        "revenant://diff/a__x/b",
+        "revenant://diff/a/b/sheet/../report.json",
+        "revenant://diff/a/b/sheet/000999",
+        "revenant://diff/a/b/sheet/000087.jpg",
+        "revenant://diff/a/b/views/000087",
+        "revenant://diff/b/c/sheet/000087",
+        "revenant://places?x=1",
+        "file:///etc/passwd",
+        "revenant:/places",
+    ],
+)
+def test_unknown_resources_answer_resource_not_found(server: mcp.McpServer, uri: str) -> None:
+    out = read(server, uri)
+    assert out["error"]["code"] == mcp.RESOURCE_NOT_FOUND == -32002
+    assert out["error"]["message"] == "Resource not found"
+    assert out["error"]["data"]["uri"] == uri
+
+
+def test_resources_read_needs_a_uri(server: mcp.McpServer) -> None:
+    for params in ({}, {"uri": 3}, {"uri": ""}):
+        assert call(server, "resources/read", params)["error"]["code"] == mcp.INVALID_PARAMS
+
+
+def test_resource_ring_matches_the_tool(tmp_path: Path) -> None:
+    from pipeline.colmap_io import write_model
+    from tests.fakes import synthetic_model
+
+    build_outputs(tmp_path, sheet_size=(400, 200))
+    write_model(tmp_path / "a" / "scene" / "sparse" / "0", synthetic_model(["000087.jpg"], 200, 100, model_id=1))
+    folder = tmp_path / "_diffs" / "a__b"
+    report = json.loads((folder / "report.json").read_text())
+    report["counts"] = {**report["counts"], "regions": [{"kind": "removed", "gaussians": 7, "centre": [0, 0, 5]}]}
+    (folder / "report.json").write_text(json.dumps(report))
+    server = mcp.McpServer(tmp_path, log=lambda _line: None)
+    blob = read(server, "revenant://diff/a/b/sheet/000087")["result"]["contents"][0]["blob"]
+    image = tool(server, "check_sheet", older="a", newer="b", view="000087.png")["content"][-1]["data"]
+    assert blob == image  # the same JPEG, ring included
+
+
+@given(st.text(max_size=40))
+def test_parse_resource_uri_accepts_only_names(tail: str) -> None:
+    try:
+        kind, ids = mcp.parse_resource_uri("revenant://" + tail)
+    except ValueError:
+        return
+    assert kind in ("places", "log", "commit", "diff", "sheet")
+    for name in ids[:2]:
+        assert store.COMMIT_NAME.fullmatch(name) and "/" not in name and ".." not in name
+    if kind in ("diff", "sheet"):
+        assert "__" not in ids[0] + ids[1] and ids[0] != ids[1]
+
+
 # --- Property 5 ----------------------------------------------------------------------------------
 
 
@@ -273,11 +427,26 @@ calls = st.lists(
     ),
     max_size=6,
 )
+uris = st.lists(
+    st.sampled_from(
+        [
+            mcp.PLACES_URI,
+            "revenant://place/desk/log",
+            "revenant://commit/a",
+            "revenant://diff/a/b",
+            "revenant://diff/a/b/sheet/000087",
+            "revenant://diff/b/c/sheet/000087",
+            "revenant://diff/../b",
+        ]
+    )
+    | st.text(max_size=12).map(lambda t: "revenant://" + t),
+    max_size=4,
+)
 
 
 @settings(max_examples=40, deadline=None)
-@given(calls)
-def test_property_5_reading_history_changes_nothing(sequence: list[tuple[str, dict]]) -> None:
+@given(calls, uris)
+def test_property_5_reading_history_changes_nothing(sequence: list[tuple[str, dict]], read: list[str]) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         build_outputs(root, sheet_size=(64, 36))
@@ -287,6 +456,10 @@ def test_property_5_reading_history_changes_nothing(sequence: list[tuple[str, di
             server.handle(
                 {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}
             )
+        server.handle({"jsonrpc": "2.0", "id": 2, "method": "resources/list"})
+        for uri in read:
+            answer = server.handle({"jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": {"uri": uri}})
+            assert answer is not None and ("result" in answer or answer["error"]["code"] == mcp.RESOURCE_NOT_FOUND)
         assert snapshot(root) == before
 
 

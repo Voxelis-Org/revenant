@@ -493,7 +493,7 @@ def test_commit_sparse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     model = synthetic_model(["b.jpg", "a.jpg", "c.jpg"], 32, 24, n_points=7, model_id=1)
     write_model(tmp_path / "c" / "scene" / "sparse" / "0", model)
     s = store.commit_sparse(tmp_path, "c")
-    assert list(s) == ["points", "colors", "cameras", "forward", "names", "total_points"]
+    assert list(s) == ["points", "colors", "cameras", "forward", "up", "names", "total_points"]
     assert s["names"] == ["a.jpg", "b.jpg", "c.jpg"]
     assert s["total_points"] == 7
     assert s["points"] == np.round(model.points3d.xyz, 4).ravel().tolist()
@@ -501,6 +501,7 @@ def test_commit_sparse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # synthetic poses: identity rotation, t = (-0.05 k, 0, 0) for image k, so the centre is (0.05 k, 0, 0)
     assert np.allclose(np.reshape(s["cameras"], (3, 3)), [[0.05, 0, 0], [0, 0, 0], [0.1, 0, 0]])
     assert np.allclose(np.reshape(s["forward"], (3, 3)), [[0, 0, 1]] * 3)
+    assert np.allclose(np.reshape(s["up"], (3, 3)), [[0, -1, 0]] * 3)
     json.dumps(s, allow_nan=False)
 
     monkeypatch.setattr(store, "MAX_POINTS", 3)

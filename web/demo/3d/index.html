@@ -7,6 +7,7 @@
   <meta name="description" content="Orbit the real Gaussian splats of Revenant's desk-drawer diff: what was removed, added and never filmed between two phone videos.">
   <title>Revenant · Desk diff in 3D</title>
   <link rel="stylesheet" href="./viewer.css">
+  <link rel="stylesheet" href="./navigation.css">
   <script type="importmap">
   { "imports": {
     "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
@@ -44,8 +45,8 @@
       </div>
 
       <p class="hint" id="hint">
-        <span class="hint-fine">Drag to orbit · scroll to zoom · right-drag to pan · <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> to fly</span>
-        <span class="hint-touch">Drag to orbit · pinch to zoom · two fingers to pan</span>
+        <span class="hint-fine">Drag to look · <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> to move · <kbd>Space</kbd> to play or pause</span>
+        <span class="hint-touch">Drag to look · pinch in Orbit · hold the arrows in Walk</span>
       </p>
     </section>
 
@@ -105,9 +106,9 @@
       <section aria-labelledby="keys-title" class="keys-section">
         <h2 id="keys-title">Controls</h2>
         <dl class="keys">
-          <div><dt>Drag</dt><dd>orbit</dd></div>
-          <div><dt>Scroll · pinch</dt><dd>zoom</dd></div>
-          <div><dt>Right-drag · two fingers</dt><dd>pan</dd></div>
+          <div><dt>Drag</dt><dd>orbit or look around in Walk</dd></div>
+          <div><dt>Scroll · pinch</dt><dd>zoom in Orbit</dd></div>
+          <div><dt>Right-drag · two fingers</dt><dd>pan in Orbit</dd></div>
           <div><dt><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></dt><dd>fly; <kbd>Q</kbd> <kbd>E</kbd> down and up, <kbd>Shift</kbd> faster</dd></div>
           <div id="layer-keys" hidden><dt><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd></dt><dd>Load available views</dd></div>
           <div><dt><kbd>R</kbd></dt><dd>back to the start view</dd></div>

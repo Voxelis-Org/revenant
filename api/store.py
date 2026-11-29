@@ -3,7 +3,7 @@
 Every function takes `root`, the outputs folder, and raises `api.common` errors. Names are
 checked with `check_name` (BadRequest) before any path is built from them. Place manifests
 (`root/_places/<place>.json`) are written with `atomic_write_json`, and every read-modify-write
-of a manifest runs behind the one module-level `_LOCK`. Reads take no lock: a manifest is
+of a manifest is serialized across writers. Reads take no lock: a manifest is
 always replaced whole, so a reader sees the old or the new file, never half of one.
 
 A manifest is valid when it is a JSON object whose "place" equals its file name, whose
@@ -16,9 +16,11 @@ answers Conflict instead of overwriting it.
 from __future__ import annotations
 
 import json
+import os
 import re
 import threading
 from collections.abc import Sequence
+from contextlib import nullcontext
 from pathlib import Path
 
 import numpy as np
@@ -35,7 +37,7 @@ from api.common import (
     check_name,
 )
 from pipeline.colmap_io import REQUIRED_FILES, read_model
-from pipeline.fsutil import atomic_write_json, inside
+from pipeline.fsutil import atomic_write_json, file_lock, inside
 from pipeline.paths import COMMIT_NAME, DIFFS_FOLDER, NAME_JOIN, STEPS, diff_dir
 from pipeline.reports import utc_now
 from pipeline.scene import camera_centres, quat_to_rotation
@@ -69,6 +71,10 @@ def _read_json(path: Path) -> dict | None:
 
 def _manifest_path(root: Path, place: str) -> Path:
     return Path(root) / PLACES_FOLDER / f"{place}.json"
+
+
+def _manifest_lock(root: Path):
+    return file_lock(Path(root) / "_locks" / "places") if os.name == "posix" else nullcontext()
 
 
 def _valid_manifest(data: dict | None, place: str) -> bool:
@@ -231,7 +237,7 @@ def create_place(root: Path, place: str, commits: Sequence[str] = ()) -> dict:
         dup = next(c for c in names if names.count(c) > 1)
         raise BadRequest(f"commit {dup!r} is listed more than once")
     path = _manifest_path(root, place)
-    with _LOCK:
+    with _LOCK, _manifest_lock(root):
         if path.exists():
             raise Conflict(f"place {place!r} already exists")
         for c in names:
@@ -246,20 +252,23 @@ def create_place(root: Path, place: str, commits: Sequence[str] = ()) -> dict:
     return read_place(root, place)
 
 
-def add_commit(root: Path, place: str, commit: str) -> dict:
-    """Append a new commit name to `place` (before its upload is processed).
-
-    NotFound: no such place. Conflict: the commit is in a place already, or `root/<commit>`
-    exists (upload names are single-use). BadRequest: a bad name."""
+def add_commit(root: Path, place: str, commit: str, *, completed: bool = False) -> dict:
+    """Append an upload reservation or attach a finished CLI commit."""
     check_name("place", place)
-    with _LOCK:
+    with _LOCK, _manifest_lock(root):
         m = _load_manifest(root, place)
         check_name("commit", commit)
         taken = _commit_places(root)
+        if completed and taken.get(commit) == place:
+            return read_place(root, place)
         if commit in taken:
             raise Conflict(f"commit {commit!r} already belongs to place {taken[commit]!r}")
         folder = Path(root) / commit
-        if folder.exists() or folder.is_symlink():
+        if completed:
+            report = _read_json(folder / "report.json")
+            if not report or report.get("status") != "completed":
+                raise BadRequest(f"{commit!r} is not a completed commit")
+        elif folder.exists() or folder.is_symlink():
             raise Conflict(f"commit name {commit!r} is already used by outputs/{commit}")
         m["commits"] = [*m["commits"], commit]
         atomic_write_json(_manifest_path(root, place), m)
@@ -272,7 +281,7 @@ def remove_commit(root: Path, place: str, commit: str) -> dict:
     NotFound: no such place, or the commit is not in it. BadRequest: a bad name."""
     check_name("place", place)
     check_name("commit", commit)
-    with _LOCK:
+    with _LOCK, _manifest_lock(root):
         m = _load_manifest(root, place)
         if commit not in m["commits"]:
             raise NotFound(f"commit {commit!r} is not in place {place!r}")
@@ -347,7 +356,7 @@ def commit_report(root: Path, name: str) -> dict:
 
 def commit_sparse(root: Path, name: str) -> dict:
     """The camera solve `scene/sparse/0` as JSON: points (subsampled to MAX_POINTS with seed 0)
-    and colours flattened, camera centres and forward axes, image names (sorted), total points.
+    and colours flattened, camera centres, forward and picture-up axes, sorted image names, and total points.
 
     NotFound when the model or one of its required files is missing."""
     check_name("commit", name)
@@ -371,6 +380,7 @@ def commit_sparse(root: Path, name: str) -> dict:
         "colors": rgb.ravel().tolist(),
         "cameras": np.round(centres[order], 4).ravel().tolist(),
         "forward": np.round(forward[order], 4).ravel().tolist(),
+        "up": np.round(-w2c[order, 1, :3], 4).ravel().tolist(),
         "names": [im.names[i] for i in order],
         "total_points": int(len(model.points3d.xyz)),
     }

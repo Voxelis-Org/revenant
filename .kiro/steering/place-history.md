@@ -21,6 +21,8 @@ read-only and free. Use it instead of opening JSON under `outputs/` by hand.
 - The desk run test2-a -> test2-b found three removals (oil bottle, MOTI box, booklet); its one
   added region is likely a false positive and the jar's new lid was missed (docs/devlog.md,
   2026-11-21). Say so when you present it.
+- "Caution hints" in `what_changed` are unmeasured rules of thumb: pass them on as "may", and
+  remember none firing (as on the desk run) does not make a region certain.
 - Numbers from a real run are "measured"; numbers from tests with fakes are not (AGENTS.md 4).
 - Making a new commit or diff spends money on Modal. Do not start one; tell the owner the
   command (`capture_advice` has it) unless they asked you to run it (AGENTS.md rule 2).

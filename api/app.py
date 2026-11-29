@@ -21,14 +21,14 @@ import sys
 import threading
 import traceback
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any, BinaryIO
 from urllib.parse import parse_qs, unquote
 
-from api import store
+from api import ranges, store
 from api.common import (
     JOB_ID,
     VIDEO_EXTENSIONS,
@@ -40,7 +40,7 @@ from api.common import (
     TooLarge,
     check_name,
 )
-from pipeline.fsutil import atomic_open, inside
+from pipeline.fsutil import atomic_open, file_lock, inside
 from pipeline.settings import PRIOR_MODES
 
 API_PREFIX = ("api", "v1")
@@ -247,7 +247,8 @@ class FileChunks:
 
 
 def file_response(path: Path, environ: Mapping[str, Any]) -> Response:
-    """A regular file with its Content-Length, sent in 1 MiB pieces; NotFound otherwise."""
+    """A regular file with its Content-Length, sent in 1 MiB pieces, or the one byte range asked
+    (api/ranges.py); NotFound when not a regular file."""
     try:
         f = open(path, "rb")  # closed by the WSGI server through the body's close()
     except OSError:
@@ -259,15 +260,28 @@ def file_response(path: Path, environ: Mapping[str, Any]) -> Response:
     except BaseException:
         f.close()
         raise
-    headers = [
-        ("Content-Type", content_type(path.name)),
-        ("Content-Length", str(info.st_size)),
-        ("Cache-Control", "no-store"),
-        ("X-Content-Type-Options", "nosniff"),
-    ]
+    answer = ranges.plan(
+        info.st_size,
+        ranges.make_etag(info.st_size, info.st_mtime_ns, info.st_ino),
+        range_header=environ.get("HTTP_RANGE"),
+        if_none_match=environ.get("HTTP_IF_NONE_MATCH"),
+        if_range=environ.get("HTTP_IF_RANGE"),
+    )  # docs/api.md "Files": 200, 206, 304 or 416
+    cache = [("Cache-Control", ranges.cache_control(path.name)), ("X-Content-Type-Options", "nosniff")]
+    if answer.status in (304, 416):
+        f.close()
+        if answer.status == 304:
+            return Response(304, [*answer.headers, *cache], [])
+        message = f"{path.name} has {info.st_size} bytes; the range asked starts past its end"
+        error = {"error": {"code": "range_not_satisfiable", "message": message}}
+        return json_response(error, 416, answer.headers)
+    headers = [("Content-Type", content_type(path.name)), *answer.headers, *cache]
     wrapper = environ.get("wsgi.file_wrapper")
-    body = wrapper(f, CHUNK) if wrapper is not None else FileChunks(f)
-    return Response(200, headers, body)
+    if answer.status == 206:
+        body: Iterable[bytes] = ranges.FileSlice(f, answer.start, answer.length, CHUNK)
+    else:
+        body = wrapper(f, CHUNK) if wrapper is not None else FileChunks(f)
+    return Response(answer.status, headers, body)
 
 
 # --- the application -----------------------------------------------------------------------------
@@ -328,6 +342,11 @@ class App:
             log_error(environ)
             response = error_response(ApiError("internal error; the server log has the details"))
         start_response(_status_line(response.status), response.headers)
+        if str(environ.get("REQUEST_METHOD") or "").upper() == "HEAD":  # GET's headers, no body
+            close = getattr(response.body, "close", None)
+            if close is not None:
+                close()
+            return []
         return response.body
 
     def handle(self, environ: dict) -> Response:
@@ -346,9 +365,10 @@ class App:
                 matched = match_route(pattern, segments[2:])
                 if matched is None:
                     continue
-                if method not in methods:
+                verb = "GET" if method == "HEAD" and "GET" in methods else method
+                if verb not in methods:
                     raise MethodNotAllowed(sorted(methods))
-                return getattr(self, methods[method])(req, *matched)
+                return getattr(self, methods[verb])(req, *matched)
         raise NotFound(f"no endpoint {'/' + '/'.join(segments)}")
 
     # --- places ---
@@ -359,9 +379,11 @@ class App:
         return {**detail, "commits": commits}
 
     def health(self, req: Request, p: dict, rest: list) -> Response:
+        local = getattr(self.jobs, "local", False)
         return json_response(
             {
                 "ok": True,
+                "backend": "local" if local else "modal",
                 "spend_approved": bool(self.jobs.approved),
                 "jobs_left": self.jobs.jobs_left(),
                 "max_upload_bytes": self.max_upload_bytes,
@@ -441,7 +463,15 @@ class App:
                 raise Conflict(f"commit {commit!r} is being uploaded already")
             self._uploading.add(commit)
         try:
-            yield
+            with ExitStack() as stack:
+                if getattr(self.jobs, "local", False) and os.name == "posix":
+                    try:
+                        stack.enter_context(file_lock(self.root / "_locks" / f"commit-{commit}", blocking=False))
+                    except BlockingIOError as exc:
+                        raise Conflict(f"commit {commit!r} already has a local job") from exc
+                if (self.root / commit).exists() or (self.root / commit).is_symlink():
+                    raise Conflict(f"commit name {commit!r} is already used by outputs/{commit}")
+                yield
         finally:
             with self._lock:
                 self._uploading.discard(commit)
@@ -512,7 +542,7 @@ class App:
     def web(self, req: Request, segments: list[str]) -> Response:
         """The web app's files from `web_dir` (index.html for "/" and for a last segment without
         a dot), or `{"api": "/api/v1"}` at "/" when there is no web_dir."""
-        if req.method != "GET":
+        if req.method not in ("GET", "HEAD"):
             raise MethodNotAllowed(["GET"])
         if self.web_dir is None:
             if segments:

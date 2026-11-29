@@ -36,13 +36,15 @@ The reconstruction notes carry settings and failure modes forward from a separat
 
 Voxelis-Kiroween, a separate entry for turning a single video into a shareable 3D scene, inspired camera coverage cleanup, upward capture advice, and the optional depth and wall refinement workflow. Revenant fits depth to its own COLMAP tracks, checks wall corrections in held-out views, and uses the older capture's geometry method when training the newer capture for a diff. Revenant follows a place across visits and produces change evidence and shift handoff notes. [Reconstruction notes](reconstruction-notes.md#optional-geometry-priors)
 
+Voxelis also inspired the Walk controls and camera-path playback. Revenant's viewer uses that path to scrub the older camera solve, jump to check-sheet cameras, and keep the same viewpoint across aligned layers. [Voxelis viewer controls](https://github.com/Voxelis-Org/Voxelis-Kiroween/commit/52a6e3992822a37ad99d3b739f5719ce8142932a)
+
 ## Demo video outline · 2:35
 
 | Time | On screen | Narration |
 | --- | --- | --- |
 | 0:00–0:15 | Open **Diff** with the marked removals visible. | “When one shift takes over from another, a room can't tell you what changed. Revenant gives a physical place a commit history.” |
 | 0:15–0:40 | Show the recording process in a space cleared for public viewing, then show the local commit history. | “Each phone video becomes a commit. A camera solve reconstructs the route the phone took. Gaussian splats preserve the scene in 3D.” |
-| 0:40–1:15 | Orbit the redacted Diff, jump to a removal, and switch viewpoints. | “Both visits are aligned. Red marks where an object was removed. Grey means the second video left too little evidence to tell.” |
+| 0:40–1:15 | Orbit the redacted diff, jump to a removal, and scrub between the two reviewed camera viewpoints. | “Both visits are aligned. Red marks where an object was removed. Grey means the second video left too little evidence to tell.” |
 | 1:15–1:40 | Show the run evidence and, if a capture pair is cleared for public viewing, a local evidence export. | “The diff found three removals. The green patch is a likely false positive, and the new lid was missed. The owner removed private details from the demo model.” |
 | 1:40–2:15 | Show the Kiro requirements, design, tasks, and one running hook or its real log. Show the empty-array trainer regression and fix. | “Kiro helped turn the workflow into staged, testable contracts. A property test found a failure before an expensive GPU run was needed.” |
 | 2:15–2:35 | Return to the redacted model and show the demo URL once verified. | “The next shift can start with where to look. Try both camera viewpoints in the desk demo.” |
@@ -51,7 +53,7 @@ Use footage and audio you have permission to publish. Choose a public video titl
 
 ## Submission and judging access
 
-The clone-first evaluation path serves the bundled comparison without a Modal account. Open the redacted model, select a removed region, and try both viewpoints. To evaluate the full pipeline, use the local app or CLI with two new captures and an authorized Modal account. [Local evaluation](../README.md#try-the-desk-comparison) · [Compare your own captures](../README.md#compare-your-own-captures)
+The clone-first evaluation path serves the bundled comparison without a Modal account. Open the redacted model, select a removed region, and try both viewpoints. To evaluate the full pipeline, use the local app or CLI with two new captures and either an NVIDIA CUDA workstation in local GPU mode or an authorized Modal account. [Local GPU mode](local.md) [Local evaluation](../README.md#try-the-desk-comparison) · [Compare your own captures](../README.md#compare-your-own-captures)
 
 1. Submit under **Frankenstein** by **December 4, 2026 at 2:00 p.m. PST** (**December 5 at 3:30 a.m. IST**). Include the working demo URL, the public open-source GitHub repository, the project description, the Kiro writeup, and a public YouTube demo under three minutes. Keep `.kiro/` tracked at the repository root. [Official rules](https://kiroween.devpost.com/rules)
 2. After public release is approved, set **Settings → Pages → Build and deployment → Source** to **GitHub Actions**. Run **Publish demo** on `main` and use the URL returned by the deployment. The workflow stages the reviewed demo files. [Publish demo workflow](../.github/workflows/publish-demo.yml)

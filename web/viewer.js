@@ -6,16 +6,13 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { ApiError, apiUrl, getJSON, seg } from "/api.js";
+import { captureStops, captureUp, mountNavigation } from "./demo/3d/navigation.js";
 
 // The tints pipeline/diff.py bakes into diff.ply (GREEN, RED, the unfilmed grey); the legend must match.
 const ADDED = "#1aff4d";
 const REMOVED = "#ff1f33";
 const UNFILMED = "#8c8c8c";
 const STEPS = ["frames", "cameras", "train", "clean", "check"];
-const FLY_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "KeyQ", "KeyE"]);
-const CONTROLS =
-  "drag to orbit, scroll to zoom, right-drag to pan · W A S D to move, Q / E down / up, Shift faster";
-// Used when a commit has a splat but no camera solve to start from: the align step centres the scene.
 const FALLBACK_CAMERA = { p: [0, 0, -4], look: [0, 0, 0], span: 4 };
 
 const esc = (s) =>
@@ -37,13 +34,6 @@ const unless404 = (fallback) => (e) => {
   throw e;
 };
 
-/** True while the user types into a field, so keys belong to the field and not to the 3D view. */
-function typing(e) {
-  const t = e.target;
-  if (e.isComposing || !t || t === window || t === document) return false;
-  return Boolean(t.isContentEditable || (t.closest && t.closest("input, textarea, select")));
-}
-
 function readable(e) {
   if (e == null) return "unknown error";
   if (e instanceof ApiError) return `${e.message} (${e.status ? e.status + " " : ""}${e.code})`;
@@ -54,7 +44,7 @@ function readable(e) {
 
 /**
  * Everything one showCommit / showDiff call owns: the abort signal for its requests, the window
- * listeners it added, the fly loop, and `view`, the 3D view drawn now ({camera, controls, detach,
+ * listeners it added, navigation, and `view`, the 3D view drawn now ({camera, controls, detach,
  * release}). `dispose` is the disposer handed to the shell; it is synchronous and idempotent.
  */
 function createSession(stage, panel) {
@@ -68,10 +58,6 @@ function createSession(stage, panel) {
     releasing: Promise.resolve(), // the GPU release of earlier views, in order
     token: 0, // bumped by every new 3D load; a load whose token is stale stops quietly
     cleanups: [],
-    held: new Set(),
-    flyFrame: 0,
-    flyLast: 0,
-    flySpeed: 1,
   };
   s.on = (target, type, fn, opts) => {
     target.addEventListener(type, fn, opts);
@@ -83,9 +69,6 @@ function createSession(stage, panel) {
     s.disposed = true;
     s.token++;
     abort.abort();
-    if (s.flyFrame) cancelAnimationFrame(s.flyFrame);
-    s.flyFrame = 0;
-    s.held.clear();
     for (const off of s.cleanups.splice(0)) {
       try {
         off();
@@ -94,6 +77,7 @@ function createSession(stage, panel) {
       }
     }
     dropView(s);
+    s.nav.dispose();
     stage.replaceChildren();
     panel.replaceChildren();
   };
@@ -104,6 +88,7 @@ function createSession(stage, panel) {
 function dropView(s) {
   const v = s.view;
   s.view = null;
+  s.nav.setView(null);
   if (v) {
     try {
       v.detach();
@@ -132,6 +117,7 @@ function buildStage(s) {
   s.msgEl = root.querySelector(".rv-msg");
   s.hudEl = root.querySelector(".rv-hud");
   s.bigEl = root.querySelector(".rv-big");
+  s.nav = mountNavigation(root, s.viewEl);
 
   const panelRoot = document.createElement("div");
   panelRoot.className = "rv-panel";
@@ -139,12 +125,9 @@ function buildStage(s) {
   s.panelEl = panelRoot;
 
   s.bigEl.addEventListener("click", () => closeBig(s));
-  s.on(window, "keydown", (e) => onKeyDown(s, e));
-  s.on(window, "keyup", (e) => {
-    s.held.delete(e.code);
-    if (e.key === "Shift") s.held.delete("Shift");
+  s.on(window, "keydown", (e) => {
+    if (e.key === "Escape" && !s.bigEl.hidden) closeBig(s);
   });
-  s.on(window, "blur", () => s.held.clear());
 }
 
 function setHud(s, text) {
@@ -178,55 +161,6 @@ function wireEnlarge(s, root) {
   });
 }
 
-// --- WASD fly ------------------------------------------------------------------------------------
-// W/S forward and back, A/D sideways, Q/E down and up, Shift faster. The orbit target moves with
-// the camera, so dragging still orbits around what is in front of you.
-
-function onKeyDown(s, e) {
-  if (e.key === "Escape" && !s.bigEl.hidden) {
-    closeBig(s);
-    return;
-  }
-  if (typing(e) || e.ctrlKey || e.metaKey || e.altKey) return;
-  if (e.key === "Shift") s.held.add("Shift");
-  if (!FLY_KEYS.has(e.code) || !s.view) return;
-  s.held.add(e.code);
-  e.preventDefault();
-  if (!s.flyFrame) {
-    s.flyLast = performance.now();
-    s.flyFrame = requestAnimationFrame((t) => flyStep(s, t));
-  }
-}
-
-function flyStep(s, now) {
-  s.flyFrame = 0;
-  if (s.disposed) return;
-  const dt = Math.min(0.1, (now - s.flyLast) / 1000);
-  s.flyLast = now;
-  const cam = s.view && s.view.camera;
-  const ctl = s.view && s.view.controls;
-  const flying = [...FLY_KEYS].some((k) => s.held.has(k));
-  if (cam && ctl && flying) {
-    const fwd = new THREE.Vector3();
-    cam.getWorldDirection(fwd);
-    const up = cam.up.clone().normalize();
-    const right = new THREE.Vector3().crossVectors(fwd, up).normalize();
-    const move = new THREE.Vector3();
-    if (s.held.has("KeyW")) move.add(fwd);
-    if (s.held.has("KeyS")) move.sub(fwd);
-    if (s.held.has("KeyD")) move.add(right);
-    if (s.held.has("KeyA")) move.sub(right);
-    if (s.held.has("KeyE")) move.add(up);
-    if (s.held.has("KeyQ")) move.sub(up);
-    if (move.lengthSq() > 0) {
-      move.normalize().multiplyScalar(s.flySpeed * (s.held.has("Shift") ? 3 : 1) * dt);
-      cam.position.add(move);
-      ctl.target.add(move);
-    }
-  }
-  if (flying && s.view) s.flyFrame = requestAnimationFrame((t) => flyStep(s, t));
-}
-
 /** Point the current view at a box (centre, size), keeping the viewing direction. */
 function lookAtBox(s, centre, size) {
   const cam = s.view && s.view.camera;
@@ -236,29 +170,22 @@ function lookAtBox(s, centre, size) {
   const dir = new THREE.Vector3();
   cam.getWorldDirection(dir);
   const radius = 0.5 * Math.hypot(...(Array.isArray(size) ? size : [1, 1, 1]));
-  const half = THREE.MathUtils.degToRad((cam.fov || 50) / 2);
-  const dist = Math.max(0.2, (1.2 * radius) / Math.tan(half));
-  cam.position.copy(c).addScaledVector(dir, -dist);
-  ctl.target.copy(c);
-  ctl.update();
-  return true;
+  const tanHalf = Math.tan(THREE.MathUtils.degToRad((cam.fov || 50) / 2));
+  const dist = Math.max(0.2, (1.2 * radius) / (tanHalf * Math.min(1, cam.aspect || 1)));
+  return s.nav.goTo({ p: c.clone().addScaledVector(dir, -dist).toArray(), look: c.toArray() });
 }
 
 // --- camera solve --------------------------------------------------------------------------------
 
 /** First camera of a solve (position, a point one unit ahead) and the camera path's size. */
 function firstCamera(sparse) {
-  const c = sparse && sparse.cameras;
-  const f = sparse && sparse.forward;
-  if (!Array.isArray(c) || c.length < 3 || !Array.isArray(f) || f.length < 3) return null;
-  const lo = [Infinity, Infinity, Infinity];
-  const hi = [-Infinity, -Infinity, -Infinity];
-  for (let i = 0; i < c.length; i++) {
-    lo[i % 3] = Math.min(lo[i % 3], c[i]);
-    hi[i % 3] = Math.max(hi[i % 3], c[i]);
-  }
-  const span = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) || 1;
-  return { p: c.slice(0, 3), look: [c[0] + f[0], c[1] + f[1], c[2] + f[2]], span };
+  const stops = captureStops(sparse);
+  if (!stops.length) return null;
+  const sizes = [0, 1, 2].map((axis) => {
+    const coords = stops.map(({ p }) => p[axis]);
+    return Math.max(...coords) - Math.min(...coords);
+  });
+  return { ...stops[0], up: captureUp(stops), span: Math.hypot(...sizes) || 1 };
 }
 
 /** The camera solve as coloured points, the camera path (green) and view directions (yellow). */
@@ -284,7 +211,8 @@ async function showSolve(s, sparse) {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x0d0f12);
   const camera = new THREE.PerspectiveCamera(60, 1, 0.01, 1000);
-  camera.up.set(0, -1, 0); // COLMAP: y points down
+  const start = firstCamera(sparse) || FALLBACK_CAMERA;
+  camera.up.fromArray(start.up || [0, -1, 0]);
   const owned = []; // geometries and materials to dispose
   const add = (geometry, material, Kind) => {
     owned.push(geometry, material);
@@ -316,7 +244,9 @@ async function showSolve(s, sparse) {
   };
   const target = new THREE.Vector3(median(sparse.points, 0), median(sparse.points, 1), median(sparse.points, 2));
   const c0 = new THREE.Vector3(c[0], c[1], c[2]);
-  camera.position.copy(c0.clone().sub(target).multiplyScalar(1.6).add(target));
+  const offset = c0.sub(target);
+  if (offset.lengthSq() < 1e-8) offset.set(0, 0, -4);
+  camera.position.copy(target).addScaledVector(offset, 1.6);
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.target.copy(target);
   controls.update();
@@ -349,11 +279,13 @@ async function showSolve(s, sparse) {
       renderer.forceContextLoss();
     },
   };
-  s.flySpeed = 0.25 * (firstCamera(sparse)?.span || 1); // the camera path's size per 4 s
+  s.nav.setView({ camera, controls, speed: 0.25 * start.span }, {
+    p: camera.position.toArray(), look: controls.target.toArray(),
+  });
   setHud(
     s,
     `camera solve: ${num(sparse.total_points)} points, ${n} cameras (green path, yellow = view direction) · ` +
-      `no trained splat yet · ${CONTROLS}`,
+      "no trained splat yet",
   );
 }
 
@@ -391,7 +323,7 @@ async function whyDownloadFailed(url, signal) {
  * Load one PLY into a new GaussianSplats3D viewer inside the stage, after the previous view is
  * released (two 200 MB scenes never sit in memory together). `cam` is {p, look, span}.
  */
-async function showSplat(s, { url, file, label, cam, bytes }) {
+async function showSplat(s, { url, file, label, cam, home = cam, bytes }) {
   const token = ++s.token;
   setMsg(s, null);
   const size = typeof bytes === "number" ? `, ${(bytes / 1e6).toFixed(0)} MB` : "";
@@ -419,11 +351,12 @@ async function showSplat(s, { url, file, label, cam, bytes }) {
   try {
     viewer = new GS.Viewer({
       rootElement: host,
-      cameraUp: [0, -1, 0],
+      cameraUp: home.up || [0, -1, 0],
       initialCameraPosition: cam.p,
       initialCameraLookAt: cam.look,
       sharedMemoryForWorkers: false,
       gpuAcceleratedSort: false,
+      ignoreDevicePixelRatio: matchMedia("(pointer: coarse)").matches,
     });
   } catch (e) {
     host.remove();
@@ -431,17 +364,8 @@ async function showSplat(s, { url, file, label, cam, bytes }) {
     setHud(s, `${label} not shown`);
     return;
   }
-  // The viewer's own hotkeys (I info, P points, O orthographic, C, U, F, G, + / -, arrows) listen on
-  // window; re-add them so they ignore typing in the shell's fields and browser shortcuts.
-  const builtIn = viewer.keyDownListener;
-  let filtered = null;
-  if (typeof builtIn === "function") {
-    window.removeEventListener("keydown", builtIn);
-    filtered = (e) => {
-      if (!typing(e) && !e.ctrlKey && !e.metaKey && !e.altKey && viewer.camera && viewer.splatMesh) builtIn(e);
-    };
-    window.addEventListener("keydown", filtered);
-  }
+  // Revenant owns keyboard navigation. The renderer's default shortcuts listen on the window.
+  if (typeof viewer.keyDownListener === "function") window.removeEventListener("keydown", viewer.keyDownListener);
   let processing = false;
   let loading = null;
   const view = {
@@ -452,8 +376,6 @@ async function showSplat(s, { url, file, label, cam, bytes }) {
       return viewer.controls;
     },
     detach() {
-      if (filtered) window.removeEventListener("keydown", filtered);
-      filtered = null;
       viewer.stop();
       host.remove();
     },
@@ -475,8 +397,6 @@ async function showSplat(s, { url, file, label, cam, bytes }) {
     },
   };
   s.view = view;
-  s.flySpeed = 0.25 * (cam.span || 1); // the camera path's size per 4 s
-
   let shown = -1;
   const PROCESSING = GS.LoaderStatus ? GS.LoaderStatus.Processing : 1;
   const onProgress = (percent, _label, status) => {
@@ -507,7 +427,8 @@ async function showSplat(s, { url, file, label, cam, bytes }) {
   if (!s.live(token) || s.view !== view) return;
   processing = false;
   viewer.start();
-  setHud(s, `${label} · ${CONTROLS}`);
+  s.nav.setView({ camera: view.camera, controls: view.controls, speed: 0.25 * (home.span || 1) }, home);
+  setHud(s, label);
 }
 
 // --- panel pieces --------------------------------------------------------------------------------
@@ -625,6 +546,7 @@ async function runCommit(s, commit) {
     return;
   }
   renderCommitPanel(s, commit, report, sparse);
+  s.nav.setTrack(captureStops(sparse));
 
   const summary = list && Array.isArray(list.commits) ? list.commits.find((c) => c.name === commit) : null;
   const artifact = report.artifact || {};
@@ -785,24 +707,25 @@ async function runDiff(s, older, newer) {
 
   const sparse = await getJSON(`commits/${seg(camFrom)}/sparse`, opts).catch(unless404(null));
   if (s.disposed) return;
+  const reference = Array.isArray(list?.commits) ? list.commits.find((c) => c.name === camFrom) : null;
+  const recorded = !isDiff || Boolean(r.older_run && r.older_run === reference?.run_id);
   const start = firstCamera(sparse) || FALLBACK_CAMERA;
+  const sheets = isDiff && recorded && Array.isArray(r.views)
+    ? r.views.filter((name) => typeof name === "string" && /^[0-9]{1,12}\.png$/.test(name)).map((name) => name.slice(0, -4)) : [];
+  s.nav.setTrack(recorded ? captureStops(sparse) : [], { sheets });
 
   // Tabs. The camera carries over between them, so Older and Newer show the same viewpoint.
   let active = -1;
+  let cam = start;
   const open = (i) => {
     if (s.disposed || (i === active && s.view)) return; // the active tab again only retries a failed load
-    let cam = start;
-    if (active >= 0 && s.view && s.view.camera && s.view.controls) {
-      const p = s.view.camera.position;
-      const t = s.view.controls.target;
-      cam = { p: [p.x, p.y, p.z], look: [t.x, t.y, t.z], span: start.span };
-    }
+    cam = s.nav.position() || cam;
     active = i;
     s.tabsEl.querySelectorAll("button").forEach((b, j) => {
       b.classList.toggle("rv-on", j === i);
       b.setAttribute("aria-selected", String(j === i));
     });
-    showSplat(s, { ...views[i], cam }).catch((e) => {
+    showSplat(s, { ...views[i], cam, home: start }).catch((e) => {
       if (!s.disposed) setMsg(s, `Could not show ${views[i].file}: ${readable(e)}`, { error: true });
     });
   };

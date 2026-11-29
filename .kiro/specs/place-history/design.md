@@ -187,6 +187,16 @@ exactly when the centre is in front of the camera and projects inside the image,
 
 **Validates: Requirement 5.7**
 
+### Property 7: Caution hints are deterministic hints about regions that exist
+
+*For any* Diff_Report with arbitrary region boxes, counts, unchanged share and fit error,
+`change_summary` gives the same notes every time, `attach_cautions` changes nothing in place,
+every note says "may" and names only the summary's Region numbers, each Region's notes start
+with its own number, an added/removed overlap note on a has its partner on r, and
+`box_overlap` is symmetric and in [0, 1].
+
+**Validates: Requirements 7.1-7.4**
+
 ## Error Handling
 
 | Situation | CLI | MCP |

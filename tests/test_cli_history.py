@@ -67,6 +67,25 @@ def test_colour_only_on_a_terminal_without_no_color(
     assert "\x1b" not in run(["show", "a..b"], capsys)[1]
 
 
+def test_show_range_prints_caution_hints(root: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from api import history
+    from tests.test_api_history import HINTED
+    from tests.test_api_store import make_diff
+
+    assert history.CAUTION_NONE in run(["show", "a..b"], capsys)[1]
+    make_diff(root, "a", "c", counts=HINTED["counts"], registration=HINTED["registration"])
+    code, out, _ = run(["show", "a..c"], capsys)
+    assert code == 0
+    hints = out.split(history.CAUTION_HEADER + "\n", 1)[1].splitlines()
+    assert hints[:2] == [
+        "    Only 55.0 % of the judged surface is unchanged (under 60%): the two videos may not line up well, "
+        "so every region may be less certain; a re-film may help.",
+        "    The newer fit error is 4.5 % (over 3%): the alignment may be slightly off, which can show up as an "
+        "added region next to a removed one.",
+    ]
+    assert "    Region 2 (added) may be region 1 moved rather than something new" in out
+
+
 @pytest.mark.parametrize(
     ("argv", "code", "words"),
     [

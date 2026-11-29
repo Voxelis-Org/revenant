@@ -21,11 +21,15 @@ import numpy as np
 
 from pipeline.colmap_io import read_model
 from pipeline.colmap_run import model_counts
+from pipeline.errors import ColmapFormatError
 from pipeline.scene import camera_centres, quat_to_rotation, scene_extent
 from pipeline.settings import CameraSettings, RegisterSettings
 from pipeline.tools import ColmapTool
 
 OLDER, NEWER = "a", "b"  # folder prefixes of the two commits inside the joint image folder
+# Numerical guard, not a tuned gate: second over first singular value of the cross-covariance
+# at or below this (spread off the main line under 0.1 % of the spread along it) is one line.
+COLLINEAR_SHARE = 1e-6
 
 
 @dataclass(frozen=True)
@@ -80,6 +84,9 @@ def umeyama(src: np.ndarray, dst: np.ndarray) -> Sim3:
     var_s = (xs**2).sum() / len(src)
     if var_s <= 0:
         raise ValueError("umeyama needs points that are not all the same")
+    if not d[1] > COLLINEAR_SHARE * d[0]:
+        # rank(cov) < 2: the turn about the line is not determined (Umeyama 1991, rank >= m - 1)
+        raise ValueError("umeyama needs points that are not all on one line")
     scale = float(np.trace(np.diag(d) @ sign) / var_s)
     return Sim3(scale, rot, mu_d - scale * rot @ mu_s)
 
@@ -100,8 +107,11 @@ def robust_umeyama(src: np.ndarray, dst: np.ndarray, floor: float = 0.0, rounds:
             new_keep = r <= max(3.0 * float(np.median(r[keep])), floor, 1e-12)
         if new_keep.sum() < 3:
             break
-        keep = new_keep
-        t = umeyama(src[keep], dst[keep])
+        try:
+            t_kept = umeyama(src[new_keep], dst[new_keep])
+        except ValueError:  # the trimmed points lie on one line: keep the last fit
+            break
+        keep, t = new_keep, t_kept
     r = np.linalg.norm(t.apply(src) - dst, axis=1)
     keep = r <= max(3.0 * float(np.median(r[keep])), floor, 1e-12)
     return t, keep
@@ -195,10 +205,17 @@ def solve_registration(
         out["reason"] = "the older commit's cameras do not move apart"
         return out
 
-    t_old, res_old, out_old = _fit(j_old, older_own, s.outlier_share * extent)
-    t_new0, _, _ = _fit(j_new, newer_own, 0.0)
-    # the newer floor in newer units: older extent share divided by the newer -> older scale
-    t_new, res_new, out_new = _fit(j_new, newer_own, s.outlier_share * extent * t_new0.scale / t_old.scale)
+    try:
+        t_old, res_old, out_old = _fit(j_old, older_own, s.outlier_share * extent)
+        t_new0, _, _ = _fit(j_new, newer_own, 0.0)
+        # the newer floor in newer units: older extent share divided by the newer -> older scale
+        t_new, res_new, out_new = _fit(j_new, newer_own, s.outlier_share * extent * t_new0.scale / t_old.scale)
+    except ValueError as exc:
+        out["reason"] = (
+            f"the camera paths cannot be lined up ({exc}); "
+            "film a path that also moves sideways or up and down, not one straight line"
+        )
+        return out
     out["older_outliers"], out["newer_outliers"] = out_old, out_new
     inlier_share = min(len(res_old) / out["joint_older"], len(res_new) / out["joint_newer"])
     out["inlier_share"] = inlier_share
@@ -334,7 +351,10 @@ def _best_joint(folder: Path) -> tuple[int, int] | None:
     """(index, min(older, newer) images) of the model holding the most of both commits."""
     best: tuple[int, int, int] | None = None
     for index, _ in model_counts(folder):
-        names = list(model_centres(folder / str(index)))
+        try:
+            names = list(model_centres(folder / str(index)))
+        except ColmapFormatError:  # unreadable, as model_counts treats it: a model with no image
+            continue
         n_old = sum(n.startswith(f"{OLDER}/") for n in names)
         n_new = sum(n.startswith(f"{NEWER}/") for n in names)
         key = (min(n_old, n_new), n_new, -index)

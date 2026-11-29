@@ -1,7 +1,7 @@
 """gsplat depth renders of a splat for the diff (pipeline/diff.py takes this as its renderer).
 
 torch and gsplat are imported inside the function, so this module imports on a Mac without
-them; it only runs in the Modal GPU container.
+them. Rendering runs wherever CUDA is available.
 """
 
 from __future__ import annotations

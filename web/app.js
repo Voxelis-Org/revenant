@@ -117,7 +117,7 @@ function errorText(err) {
       case "network":
         return (
           "The connection closed before the server answered. A refused upload can look like this: " +
-          "check that the server accepts paid jobs and that the commit name is free."
+          "check that the server accepts jobs and that the commit name is free."
         );
       default:
         return sentence(msg);
@@ -198,6 +198,12 @@ function diffChip(d, { plain = false } = {}) {
 }
 
 function showServerState(health) {
+  if (health.backend === "local") {
+    serverStateEl.className = "server-state on";
+    serverStateEl.textContent = health.jobs_left == null ? "Local GPU" : `Local GPU, ${num(health.jobs_left)} jobs left`;
+    serverStateEl.title = "This server runs reconstruction and diffs on this computer.";
+    return;
+  }
   serverStateEl.className = `server-state ${health.spend_approved ? "on" : "off"}`;
   serverStateEl.textContent = health.spend_approved ? `Paid jobs on, ${num(health.jobs_left)} left` : "Paid jobs off";
   serverStateEl.title = health.spend_approved
@@ -219,17 +225,17 @@ async function refreshServerState() {
   }
 }
 
-/** GET /health right before a paid job: what to tell the user, or null when a job may be sent. */
-async function spendRefusal(c, size = 0) {
+/** Check the backend and its limits before sending a job. */
+async function jobRefusal(c, size = 0) {
   const health = await get(c, "health");
   showServerState(health);
   if (isNum(health.max_upload_bytes) && size > health.max_upload_bytes) {
     return `The video is ${bytes(size)}; this server takes at most ${bytes(health.max_upload_bytes)}.`;
   }
-  if (!health.spend_approved) {
+  if (health.backend !== "local" && !health.spend_approved) {
     return ["This server does not accept paid jobs. To allow them, start the server with ", h("code", {}, SPEND_COMMAND), "."];
   }
-  if (!(health.jobs_left > 0)) {
+  if (health.jobs_left === 0) {
     return "This server has accepted as many jobs as it may (no jobs left). Restart it to accept more; --max-jobs sets the limit.";
   }
   return null;
@@ -530,8 +536,9 @@ async function placePage(c, { panel, stage }, name) {
   const stageText = h("p", {}, "Open a commit or a diff from the timeline to see it in 3D.");
   stage.append(h("div", { class: "empty" }, h("h1", {}, name), stageText, legend()));
 
-  let detail = await get(c, `places/${seg(name)}`);
+  let [detail, health] = await Promise.all([get(c, `places/${seg(name)}`), get(c, "health")]);
   if (!c.alive) return;
+  const local = health.backend === "local";
 
   let pollTimer = null;
   let wasActive = false;
@@ -566,8 +573,8 @@ async function placePage(c, { panel, stage }, name) {
     }
   }
 
-  const diffForm = makeDiffForm(c, () => detail, refresh);
-  const addForm = makeAddForm(c, name, () => detail, refresh);
+  const diffForm = makeDiffForm(c, () => detail, refresh, local);
+  const addForm = makeAddForm(c, name, () => detail, refresh, local);
   panel.append(diffForm.el, addForm.el);
 
   function update(d) {
@@ -663,7 +670,7 @@ function fillSelect(select, names, want) {
   if (names.includes(want)) select.value = want;
 }
 
-function makeDiffForm(c, current, after) {
+function makeDiffForm(c, current, after, local) {
   const older = h("select", { name: "older" });
   const newer = h("select", { name: "newer" });
   const button = h("button", { type: "submit" }, "Start diff");
@@ -679,19 +686,20 @@ function makeDiffForm(c, current, after) {
     const n = newer.value;
     if (!o || !n || o === n) return say(msg, "Pick two different commits.", "error");
     if (d.diffs.some((x) => x.older === o && x.newer === n)) {
-      const again = confirm(`${o} → ${n} already has a diff. Run it again? The new result replaces it, and it is another paid Modal run.`);
+      const cost = local ? "" : " This starts another paid Modal run.";
+      const again = confirm(`${o} → ${n} already has a diff. Run it again to replace the result?${cost}`);
       if (!again) return;
     }
     busy = true;
     button.disabled = true;
     say(msg, "Checking the server…");
     try {
-      const refusal = await spendRefusal(c);
+      const refusal = await jobRefusal(c);
       if (!c.alive) return;
       if (refusal) return say(msg, refusal, "error");
       const job = await sendJSON("POST", "diffs", { older: o, newer: n });
       if (!c.alive) return;
-      say(msg, ["Diff job queued: ", h("a", { href: href.job(job.id) }, job.id), ". It runs on Modal and takes a few minutes."], "done");
+      say(msg, ["Diff job queued: ", h("a", { href: href.job(job.id) }, job.id), "."], "done");
       after();
     } catch (err) {
       if (c.alive && !isAbort(err)) say(msg, errorText(err), "error");
@@ -720,14 +728,14 @@ function makeDiffForm(c, current, after) {
     older.disabled = newer.disabled = !enough;
     button.disabled = busy || !enough;
     hint.textContent = enough
-      ? "Places the newer commit in the older one's frame and paints what changed. A paid Modal run."
+      ? (local ? "Aligns and compares the two captures on this computer." : "Aligns and compares the two captures on Modal. This is a paid job.")
       : "Needs two completed commits in this place.";
   }
 
   return { el, update };
 }
 
-function makeAddForm(c, placeName, current, after) {
+function makeAddForm(c, placeName, current, after, local) {
   const name = h("input", { name: "commit", autocomplete: "off", spellcheck: "false", maxlength: 64, placeholder: "desk-2" });
   const file = h("input", { type: "file", name: "video", accept: "video/*" });
   const priors = h("select", { name: "priors" },
@@ -740,7 +748,7 @@ function makeAddForm(c, placeName, current, after) {
   const bar = h("progress", { max: 1, value: 0 });
   const barText = h("span", { class: "meta" });
   const progress = h("div", { class: "progress", hidden: true }, bar, barText);
-  const button = h("button", { type: "submit" }, "Upload and start");
+  const button = h("button", { type: "submit" }, local ? "Reconstruct locally" : "Upload and start");
   const msg = h("p", { class: "form-msg", "aria-live": "polite" });
   let busy = false;
 
@@ -774,7 +782,7 @@ function makeAddForm(c, placeName, current, after) {
     lock(true);
     say(msg, "Checking the server…");
     try {
-      const refusal = await spendRefusal(c, video.size);
+      const refusal = await jobRefusal(c, video.size);
       if (!c.alive) return;
       if (refusal) return say(msg, refusal, "error");
       const withDiff = diff.checked && d.commits.length > 0;
@@ -809,7 +817,7 @@ function makeAddForm(c, placeName, current, after) {
           ? [
               `Uploaded ${commit}. Commit job `,
               h("a", { href: href.job(job.id) }, job.id),
-              ` is ${label(job.state)}; it runs on Modal and takes several minutes`,
+              ` is ${label(job.state)}`,
               job.then_diff ? `, then diffs against ${job.then_diff}.` : ".",
             ]
           : `Uploaded ${commit}.`,
@@ -834,7 +842,9 @@ function makeAddForm(c, placeName, current, after) {
     h("label", { class: "field" }, "Video of the place", file),
     h("label", { class: "field" }, "Reconstruction", priors),
     h("label", { class: "inline-check" }, diff, diffLabel),
-    h("p", { class: "note" }, "Uploading runs the pipeline on Modal, which costs money. The server must have been started with spend approved."),
+    local
+      ? h("p", { class: "note" }, "Video and results stay on this computer. Check your CUDA setup with ", h("code", {}, "revenant doctor"), ".")
+      : h("p", { class: "note" }, "Reconstruction runs on Modal. The server needs spend approval to accept paid jobs."),
     progress,
     button,
     msg,
@@ -961,6 +971,7 @@ function jobDetail(j, followUp) {
   const took = secondsBetween(j.started_at, j.finished_at);
   const rows = [
     ["State", badge(j.state)],
+    ["Runs on", j.args?.includes("--local") ? "Local GPU" : "Modal"],
     j.kind === "diff"
       ? ["Diff", [commitLink(j.older), " → ", commitLink(j.newer), j.state === "succeeded" ? [" (", h("a", { href: href.diff(j.older, j.newer) }, "view"), ")"] : ""]]
       : ["Commit", commitLink(j.commit)],

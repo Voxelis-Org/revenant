@@ -341,7 +341,6 @@ def test_unknown_paths_are_404_json(app, path: str) -> None:
         ("GET", "/api/v1/places/desk/commits/a", "DELETE, PUT"),
         ("POST", "/api/v1/jobs", "GET"),
         ("OPTIONS", "/api/v1/diffs", "GET, POST"),
-        ("HEAD", "/api/v1/commits/a/files/splat/clean.ply", "GET"),
     ],
 )
 def test_wrong_methods_are_405_with_allow(app, method: str, path: str, allow: str) -> None:
@@ -367,7 +366,13 @@ def test_health(root: Path) -> None:
     app = make_app(root, FakeJobs(approved=False, max_jobs=3))
     r = call(app, path="/api/v1/health")
     assert r.status == 200
-    assert r.json() == {"ok": True, "spend_approved": False, "jobs_left": 3, "max_upload_bytes": 2 << 30}
+    assert r.json() == {
+        "ok": True,
+        "backend": "modal",
+        "spend_approved": False,
+        "jobs_left": 3,
+        "max_upload_bytes": 2 << 30,
+    }
     assert call(make_app(root, FakeJobs(), max_upload_bytes=10), path="/api/v1/health").json()["max_upload_bytes"] == 10
     assert r.headers["Cache-Control"] == "no-store"
     assert r.headers["X-Content-Type-Options"] == "nosniff"
@@ -742,11 +747,13 @@ def test_commit_files_are_streamed(app, root: Path, file_wrapper: bool) -> None:
     assert r.status == 200 and r.body == ply
     assert r.headers["Content-Length"] == str(len(ply))
     assert r.headers["Content-Type"] == "application/octet-stream"
-    assert r.headers["Cache-Control"] == "no-store"
+    assert r.headers["Cache-Control"] == "no-cache"  # kept, revalidated by ETag (docs/api.md "Files")
+    assert r.headers["Accept-Ranges"] == "bytes" and r.headers["ETag"].startswith('"')
     r = call(app, path="/api/v1/commits/a/files/scene/images/f_0001.jpg", file_wrapper=file_wrapper)
     assert (r.status, r.headers["Content-Type"], r.body) == (200, "image/jpeg", b"\xff\xd8jpeg")
     r = call(app, path="/api/v1/commits/a/files/reports/train.json")
     assert (r.headers["Content-Type"], r.body) == ("application/json", b'{"seconds": 1}')
+    assert r.headers["Cache-Control"] == "no-store"  # reports change while a job runs
     r = call(app, path="/api/v1/commits/a/files/scene/images/f%5f0001.jpg")  # percent-decoded
     assert r.status == 200
 
@@ -793,12 +800,146 @@ def test_diff_files(app, root: Path) -> None:
     (folder / "registration.json").write_text("{}")
     r = call(app, path="/api/v1/diffs/a/b/files/diff.ply")
     assert (r.status, r.body, r.headers["Content-Type"]) == (200, b"diffply", "application/octet-stream")
-    assert r.headers["Content-Length"] == "7" and r.headers["Cache-Control"] == "no-store"
+    assert r.headers["Content-Length"] == "7" and r.headers["Cache-Control"] == "no-cache"
     r = call(app, path="/api/v1/diffs/a/b/files/views/3.png")
     assert (r.status, r.headers["Content-Type"]) == (200, "image/png")
     assert call(app, path="/api/v1/diffs/a/b/files/registration.json").error() == "not_found"
     assert call(app, path="/api/v1/diffs/a/b/files/older_shown.ply").error() == "not_found"
     assert call(app, path="/api/v1/diffs/a/b/files/views/..").error() == "bad_request"
+
+
+# --- ranges, ETags and HEAD (api/ranges.py, docs/api.md "Files") ---------------------------------
+
+SPLAT_PATH = "/api/v1/commits/a/files/splat/clean.ply"
+
+
+@pytest.fixture
+def splat(root: Path) -> bytes:
+    data = os.urandom((5 << 20) // 2)  # 2.5 MiB: a range spans several 1 MiB pieces
+    make_commit(root, "a", splat=data)
+    return data
+
+
+@pytest.mark.parametrize("file_wrapper", [True, False])
+@pytest.mark.parametrize(
+    ("header", "start", "end"),
+    [("bytes=0-99", 0, 99), ("bytes=1048570-2097160", 1048570, 2097160), ("bytes=2000000-", 2000000, None)],
+)
+def test_a_range_is_206_with_only_those_bytes(
+    app, splat: bytes, file_wrapper: bool, header: str, start: int, end: int | None
+) -> None:
+    end = len(splat) - 1 if end is None else end
+    r = call(app, path=SPLAT_PATH, headers={"HTTP_RANGE": header}, file_wrapper=file_wrapper)
+    assert r.status == 206 and r.body == splat[start : end + 1]
+    assert r.headers["Content-Range"] == f"bytes {start}-{end}/{len(splat)}"
+    assert r.headers["Content-Length"] == str(end - start + 1)
+    assert r.headers["Content-Type"] == "application/octet-stream"
+    assert r.headers["Accept-Ranges"] == "bytes" and r.headers["Cache-Control"] == "no-cache"
+
+
+def test_a_suffix_range_and_a_clamped_end(app, splat: bytes) -> None:
+    r = call(app, path=SPLAT_PATH, headers={"HTTP_RANGE": "bytes=-10"})
+    assert r.status == 206 and r.body == splat[-10:]
+    r = call(app, path=SPLAT_PATH, headers={"HTTP_RANGE": f"bytes=100-{len(splat) * 3}"})
+    assert r.status == 206 and r.body == splat[100:]
+    assert r.headers["Content-Range"] == f"bytes 100-{len(splat) - 1}/{len(splat)}"
+
+
+@pytest.mark.parametrize("header", ["bytes=0-1,5-9", "bytes=9-1", "lines=1-2", "bytes=x-"])
+def test_malformed_or_multiple_ranges_send_the_whole_file(app, splat: bytes, header: str) -> None:
+    r = call(app, path=SPLAT_PATH, headers={"HTTP_RANGE": header})
+    assert r.status == 200 and r.body == splat and "Content-Range" not in r.headers
+
+
+@pytest.mark.parametrize("header", ["bytes=999999999-", "bytes=-0"])
+def test_an_unsatisfiable_range_is_416(app, splat: bytes, header: str) -> None:
+    r = call(app, path=SPLAT_PATH, headers={"HTTP_RANGE": header})
+    assert r.status == 416 and r.error() == "range_not_satisfiable"
+    assert r.headers["Content-Range"] == f"bytes */{len(splat)}"
+    assert int(r.headers["Content-Length"]) == len(r.body)
+
+
+def test_if_none_match_gives_304_without_a_body(app, root: Path, splat: bytes) -> None:
+    first = call(app, path=SPLAT_PATH)
+    tag = first.headers["ETag"]
+    assert call(app, path=SPLAT_PATH).headers["ETag"] == tag  # stable while the file is
+    for header in (tag, f"W/{tag}", f'"other", {tag}', "*"):
+        r = call(app, path=SPLAT_PATH, headers={"HTTP_IF_NONE_MATCH": header, "HTTP_RANGE": "bytes=0-1"})
+        assert (r.status, r.body) == (304, b""), header
+        assert r.headers["ETag"] == tag and r.headers["Cache-Control"] == "no-cache"
+        assert "Content-Type" not in r.headers and "Content-Range" not in r.headers
+    r = call(app, path=SPLAT_PATH, headers={"HTTP_IF_NONE_MATCH": '"other"'})
+    assert r.status == 200 and r.body == splat
+    # a new commit build replaces the file atomically: a new ETag, so the old one no longer matches
+    replaced = root / "a" / "splat" / "clean.ply.tmp"
+    replaced.write_bytes(b"new splat")
+    os.replace(replaced, root / "a" / "splat" / "clean.ply")
+    r = call(app, path=SPLAT_PATH, headers={"HTTP_IF_NONE_MATCH": tag})
+    assert r.status == 200 and r.body == b"new splat" and r.headers["ETag"] != tag
+
+
+def test_if_range_resumes_only_the_same_file(app, splat: bytes) -> None:
+    tag = call(app, path=SPLAT_PATH).headers["ETag"]
+    r = call(app, path=SPLAT_PATH, headers={"HTTP_RANGE": "bytes=10-", "HTTP_IF_RANGE": tag})
+    assert r.status == 206 and r.body == splat[10:]
+    for stale in ('"stale"', f"W/{tag}", "Sat, 29 Nov 2026 10:00:00 GMT"):
+        r = call(app, path=SPLAT_PATH, headers={"HTTP_RANGE": "bytes=10-", "HTTP_IF_RANGE": stale})
+        assert r.status == 200 and r.body == splat and "Content-Range" not in r.headers, stale
+
+
+def test_head_gives_the_get_headers_without_a_body(app, root: Path, splat: bytes) -> None:
+    get = call(app, path=SPLAT_PATH)
+    head = call(app, "HEAD", SPLAT_PATH, revenant=None)
+    assert (head.status, head.body) == (200, b"") and head.headers == get.headers
+    r = call(app, "HEAD", SPLAT_PATH, revenant=None, headers={"HTTP_RANGE": "bytes=0-9"})
+    assert (r.status, r.body, r.headers["Content-Length"]) == (206, b"", "10")
+    r = call(app, "HEAD", SPLAT_PATH, revenant=None, headers={"HTTP_IF_NONE_MATCH": get.headers["ETag"]})
+    assert (r.status, r.body) == (304, b"")
+    r = call(app, "HEAD", "/api/v1/health", revenant=None)
+    assert r.status == 200 and r.body == b"" and int(r.headers["Content-Length"]) > 0
+    r = call(app, "HEAD", "/api/v1/commits/a/files/splat/missing.ply", revenant=None)
+    assert (r.status, r.body) == (404, b"")
+    r = call(app, "HEAD", SPLAT_PATH, host="evil.example")  # the Host guard still comes first
+    assert (r.status, r.body) == (403, b"")
+    r = call(app, "HEAD", "/api/v1/places/desk/commits/a", stream=NoRead())  # a path without GET
+    assert (r.status, r.headers["Allow"], r.body) == (405, "DELETE, PUT", b"")
+
+
+def test_ranges_keep_the_path_guards(app, root: Path, tmp_path: Path) -> None:
+    folder = make_commit(root, "a")
+    secret = tmp_path / "secret.ply"
+    secret.write_bytes(b"secret")
+    (folder / "splat").mkdir()
+    (folder / "splat" / "clean.ply").symlink_to(secret)
+    r = call(app, path=SPLAT_PATH, headers={"HTTP_RANGE": "bytes=0-1"})
+    assert r.status == 403 and r.error() == "forbidden"
+    r = call(app, path="/api/v1/commits/a/files/splat/../report.json", headers={"HTTP_RANGE": "bytes=0-1"})
+    assert r.status == 400
+
+
+def test_ranges_follow_the_wsgi_rules(root: Path, jobs: FakeJobs, splat: bytes) -> None:
+    checked = validator(make_app(root, jobs))
+    tag = call(checked, path=SPLAT_PATH).headers["ETag"]
+    for headers, status in (
+        ({"HTTP_RANGE": "bytes=5-9"}, 206),
+        ({"HTTP_RANGE": "bytes=99999999-"}, 416),
+        ({"HTTP_IF_NONE_MATCH": tag}, 304),
+    ):
+        for method in ("GET", "HEAD"):
+            assert call(checked, method, SPLAT_PATH, headers=headers).status == status
+
+
+def test_web_files_get_etags_and_ranges(root: Path, jobs: FakeJobs, tmp_path: Path) -> None:
+    web = tmp_path / "web"
+    web.mkdir()
+    (web / "index.html").write_text("<!doctype html><title>Revenant</title>")
+    app = make_app(root, jobs, web_dir=web)
+    r = call(app, path="/places/desk")
+    assert r.status == 200 and r.headers["Cache-Control"] == "no-cache"
+    assert call(app, path="/", headers={"HTTP_IF_NONE_MATCH": r.headers["ETag"]}).status == 304
+    r = call(app, path="/", headers={"HTTP_RANGE": "bytes=0-8"})
+    assert (r.status, r.body) == (206, b"<!doctype")
+    assert call(app, "HEAD", "/", revenant=None).body == b""
 
 
 # --- the web app ---------------------------------------------------------------------------------
@@ -900,6 +1041,36 @@ def test_the_real_job_queue_refuses_without_spend_approval(root: Path, desk: str
     assert r.status == 403 and r.error() == "spend_not_approved"
 
 
+def test_local_server_runs_browser_jobs_in_the_project_outputs(
+    root: Path, desk: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class LocalLauncher(FakeLauncher):
+        def launch(self, args, env, log_path, cwd) -> int:
+            assert env["REVENANT_OUTPUTS"] == str(root)
+            assert "--local" in args
+            return super().launch(args, env, log_path, cwd)
+
+    launcher = LocalLauncher(root)
+    monkeypatch.setattr(api.server, "SubprocessLauncher", lambda: launcher)
+    monkeypatch.setattr(JobQueue, "start", lambda _: None)
+
+    def serve_forever(self) -> None:
+        app = self.get_app()
+        health = call(app, path="/api/v1/health").json()
+        assert health["backend"] == "local" and not health["spend_approved"] and health["jobs_left"] is None
+        uploaded = call(app, "PUT", "/api/v1/places/desk/commits/b", body=b"video", content_type="video/mp4")
+        assert uploaded.status == 202
+        commit = app.jobs.run_next()
+        followup = app.jobs.run_next()
+        assert commit["state"] == followup["state"] == "succeeded"
+        assert followup["id"] == commit["followup"]
+        assert launcher.calls[-1] == ["diff", "a", "b", "--views", "3", "--local"]
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(api.server.ThreadingWSGIServer, "serve_forever", serve_forever)
+    assert serve(root, 0, None, {}, local=True) == 0
+
+
 # --- revenant serve and the server ---------------------------------------------------------------
 
 
@@ -946,7 +1117,13 @@ def test_serve_wires_the_queue_and_app_and_stops_on_ctrl_c(
 
     monkeypatch.setattr(api.server.ThreadingWSGIServer, "serve_forever", serve_forever)
     assert serve(root, 0, 4, {}) == 0
-    assert seen["health"] == {"ok": True, "spend_approved": False, "jobs_left": 4, "max_upload_bytes": 2 << 30}
+    assert seen["health"] == {
+        "ok": True,
+        "backend": "modal",
+        "spend_approved": False,
+        "jobs_left": 4,
+        "max_upload_bytes": 2 << 30,
+    }
     assert seen["root"] == {"api": "/api/v1"}
     out = capsys.readouterr().out.splitlines()
     assert out == [f"Revenant API on http://127.0.0.1:{seen['port']}/api/v1 ({SPEND_HINT})"]

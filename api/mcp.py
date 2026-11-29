@@ -2,7 +2,8 @@
 
 A Model Context Protocol server on stdio, so Kiro's Agent (or any MCP client) can read a place's
 history: places, logs, commits, diffs and the diff's check sheets as images. Started by Kiro from
-`.kiro/settings/mcp.json`.
+`.kiro/settings/mcp.json`. The same views are tools, and resources addressed by `revenant://` URIs
+(`resources/list`, `resources/templates/list`, `resources/read`; no subscriptions).
 
 Transport: JSON-RPC 2.0, UTF-8, one message per line on stdin and stdout (the MCP stdio
 transport). Only protocol messages go to stdout, ASCII-escaped; logs and tracebacks go to stderr.
@@ -19,6 +20,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import re
 import sys
 import traceback
 from collections.abc import Callable, Sequence
@@ -29,6 +31,7 @@ from typing import IO, Any
 
 from api import history, store
 from api.common import ApiError
+from pipeline.paths import COMMIT_NAME
 
 # Newest first. The answer echoes the client's version when it is one of these (Requirement 4.1).
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
@@ -39,6 +42,7 @@ INVALID_REQUEST = -32600
 METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
 INTERNAL_ERROR = -32603
+RESOURCE_NOT_FOUND = -32002  # MCP spec (server/resources, "Error Handling")
 
 MAX_VIEWS = 4  # check sheets per what_changed call: ~4 x 120 kB of base64 keeps a reply light
 MAX_EDGE = 1024  # px, longest edge of a sent check sheet (the originals are 1600 x 896 PNG)
@@ -51,7 +55,9 @@ INSTRUCTIONS = (
     "(grey: the newer video never looked there; never call it removed). Start with list_places, "
     "then place_log or what_changed (include_views: true returns check sheets you can look at). "
     "All tools are read-only and free; reconstruction runs on paid GPUs and is started by the "
-    "owner with `revenant commit`, never from here. Sizes are in the reconstruction's own units."
+    "owner with `revenant commit`, never from here. Sizes are in the reconstruction's own units. "
+    "Caution hints on a diff are rules of thumb, not findings. The same data is also offered as "
+    "read-only resources (revenant://places, revenant://diff/<older>/<newer>, ...)."
 )
 
 SHEET_LAYOUT = (
@@ -97,10 +103,11 @@ class ToolError(Exception):
 
 
 class RpcError(Exception):
-    def __init__(self, code: int, message: str) -> None:
+    def __init__(self, code: int, message: str, data: dict | None = None) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
+        self.data = data
 
 
 @dataclass(frozen=True)
@@ -198,6 +205,79 @@ PROMPTS = (
     },
 )
 
+# Resources: the same read-only views as the tools, addressed by URI so a client can attach them
+# as context. Every id in a URI must be a Commit_Name (diff ids also without `__`, as in
+# `history.parse_range`); ids are never paths, so `..`, `/`, `%2F` and the like never match.
+SCHEME = "revenant://"
+PLACES_URI = f"{SCHEME}places"
+JSON, TEXT, JPEG = "application/json", "text/plain", "image/jpeg"
+_SHEET_ID = re.compile(r"([0-9]{1,12})(?:\.png)?")  # a check sheet: 000087 or 000087.png
+
+RESOURCE_TEMPLATES = (
+    {
+        "uriTemplate": f"{SCHEME}place/{{place}}/log",
+        "name": "place_log",
+        "title": "Place log",
+        "description": "A place's history like `git log`: commits newest first, each with what changed "
+        "since the one before it (the place_log tool's text).",
+        "mimeType": TEXT,
+    },
+    {
+        "uriTemplate": f"{SCHEME}commit/{{commit}}",
+        "name": "commit",
+        "title": "Commit card",
+        "description": "One commit like `git show`: video, frames, camera solve, splat, step seconds, real or "
+        "simulated (the show_commit tool's data).",
+        "mimeType": JSON,
+    },
+    {
+        "uriTemplate": f"{SCHEME}diff/{{older}}/{{newer}}",
+        "name": "diff",
+        "title": "Change summary",
+        "description": "What changed between two commits: removed, added and unfilmed counts, the regions "
+        "with their caution hints, the alignment and the check sheets (the what_changed tool's data).",
+        "mimeType": JSON,
+    },
+    {
+        "uriTemplate": f"{SCHEME}diff/{{older}}/{{newer}}/sheet/{{sheet}}",
+        "name": "check_sheet",
+        "title": "Check sheet",
+        "description": "One check sheet of a diff as a JPEG with numbered region rings. " + SHEET_LAYOUT,
+        "mimeType": JPEG,
+    },
+)
+
+
+def parse_resource_uri(uri: object) -> tuple[str, tuple[str, ...]]:
+    """(kind, ids) of a Revenant resource URI: ("places", ()), ("log", (place,)), ("commit",
+    (commit,)), ("diff", (older, newer)) or ("sheet", (older, newer, "<digits>.png")).
+    ValueError for anything else. Pure; nothing is read."""
+    if not isinstance(uri, str) or not uri.startswith(SCHEME):
+        raise ValueError(f"not a {SCHEME} URI")
+    parts = uri[len(SCHEME) :].split("/")
+    if parts == ["places"]:
+        return "places", ()
+    if len(parts) == 3 and parts[0] == "place" and parts[2] == "log":
+        return "log", (_resource_id(parts[1]),)
+    if len(parts) == 2 and parts[0] == "commit":
+        return "commit", (_resource_id(parts[1]),)
+    if len(parts) in (3, 5) and parts[0] == "diff":
+        older, newer = parts[1], parts[2]
+        if history.parse_range(f"{older}{history.RANGE_SEP}{newer}") != (older, newer):
+            raise ValueError("not a pair of commit names")
+        if len(parts) == 3:
+            return "diff", (older, newer)
+        sheet = _SHEET_ID.fullmatch(parts[4])
+        if parts[3] == "sheet" and sheet is not None:
+            return "sheet", (older, newer, f"{sheet.group(1)}.png")
+    raise ValueError("no Revenant resource has this form")
+
+
+def _resource_id(text: str) -> str:
+    if COMMIT_NAME.fullmatch(text) is None:
+        raise ValueError(f"names must match {COMMIT_NAME.pattern}")
+    return text
+
 
 def _server_version() -> str:
     try:
@@ -208,6 +288,17 @@ def _server_version() -> str:
 
 def _text(text: str) -> dict:
     return {"type": "text", "text": text}
+
+
+def _resource(uri: str, name: str, title: str, description: str | None, mime: str) -> dict:
+    out = {"uri": uri, "name": name, "title": title, "mimeType": mime}
+    if description:
+        out["description"] = description
+    return out
+
+
+def _json_text(obj: object) -> str:
+    return json.dumps(obj, ensure_ascii=False, indent=2, allow_nan=False, default=str)
 
 
 def _arg(args: dict, key: str, kind: type, required: bool = False) -> Any:
@@ -278,7 +369,7 @@ class McpServer:
         try:
             return {"jsonrpc": "2.0", "id": rid, "result": self._dispatch(method, params)}
         except RpcError as exc:
-            return _error(rid, exc.code, exc.message)
+            return _error(rid, exc.code, exc.message, exc.data)
         except Exception:
             self.log(traceback.format_exc())
             return _error(rid, INTERNAL_ERROR, "internal error (details on the server's stderr)")
@@ -296,6 +387,12 @@ class McpServer:
             return {"prompts": list(PROMPTS)}
         if method == "prompts/get":
             return self._get_prompt(params)
+        if method == "resources/list":
+            return {"resources": self._list_resources()}
+        if method == "resources/templates/list":
+            return {"resourceTemplates": list(RESOURCE_TEMPLATES)}
+        if method == "resources/read":
+            return self._read_resource(params)
         raise RpcError(METHOD_NOT_FOUND, f"method not found: {method}")
 
     def _initialize(self, params: dict) -> dict:
@@ -305,7 +402,11 @@ class McpServer:
         self.log(f"revenant mcp: initialize from {client.get('name', 'a client')!s}, protocol {chosen}")
         return {
             "protocolVersion": chosen,
-            "capabilities": {"tools": {"listChanged": False}, "prompts": {"listChanged": False}},
+            "capabilities": {
+                "tools": {"listChanged": False},
+                "prompts": {"listChanged": False},
+                "resources": {"subscribe": False, "listChanged": False},
+            },
             "serverInfo": {"name": SERVER_NAME, "title": "Revenant: git for places", "version": _server_version()},
             "instructions": INSTRUCTIONS,
         }
@@ -337,6 +438,69 @@ class McpServer:
             "description": f"Shift handoff note for {place}",
             "messages": [{"role": "user", "content": _text(text)}],
         }
+
+    # --- resources -------------------------------------------------------------------------------
+
+    def _list_resources(self) -> list[dict]:
+        """Every resource on disk now: the places list, each place's log, each commit with a
+        report, each diff and each current check sheet. One page; no cursor."""
+        out = [_resource(PLACES_URI, "places", "Places", "Every place, its commits and newest diff.", JSON)]
+        for p in store.list_places(self.root):
+            name = p["place"]
+            out.append(_resource(f"{SCHEME}place/{name}/log", f"place/{name}/log", f"Log of place {name}", None, TEXT))
+        for c in store.list_commits(self.root):
+            name = c["name"]
+            if (self.root / name / "report.json").is_file():
+                out.append(_resource(f"{SCHEME}commit/{name}", f"commit/{name}", f"Commit {name}", None, JSON))
+        for d in store.list_diffs(self.root):
+            older, newer = d["older"], d["newer"]
+            base = f"diff/{older}/{newer}"
+            out.append(_resource(f"{SCHEME}{base}", base, f"Diff {older}..{newer}", f"status {d['status']}", JSON))
+            try:
+                views = store.diff_report(self.root, older, newer)["views"]
+            except ApiError:
+                continue
+            for view in views:
+                stem = view.rsplit(".", 1)[0]
+                out.append(
+                    _resource(
+                        f"{SCHEME}{base}/sheet/{stem}",
+                        f"{base}/sheet/{stem}",
+                        f"Check sheet {stem} of {older}..{newer}",
+                        None,
+                        JPEG,
+                    )
+                )
+        return out
+
+    def _read_resource(self, params: dict) -> dict:
+        uri = params.get("uri")
+        if not isinstance(uri, str) or not uri:
+            raise RpcError(INVALID_PARAMS, "resources/read needs the string parameter 'uri'")
+        try:
+            kind, ids = parse_resource_uri(uri)
+            content = self._resource_content(kind, ids)
+        except (ToolError, ApiError, ValueError, OSError) as exc:
+            reason = exc.message if isinstance(exc, ApiError) else str(exc)
+            raise RpcError(RESOURCE_NOT_FOUND, "Resource not found", {"uri": uri, "reason": reason}) from None
+        return {"contents": [{"uri": uri, **content}]}
+
+    def _resource_content(self, kind: str, ids: tuple[str, ...]) -> dict:
+        """{"mimeType", "text"} or {"mimeType", "blob"} of one parsed resource URI."""
+        if kind == "places":
+            return {"mimeType": JSON, "text": _json_text(self._list_places({})[1])}
+        if kind == "log":
+            return {"mimeType": TEXT, "text": history.format_log(history.place_log(self.root, ids[0]))}
+        if kind == "commit":
+            return {"mimeType": JSON, "text": _json_text(history.commit_card(self.root, ids[0]))}
+        summary, rings = self._summary(ids[0], ids[1])
+        if kind == "diff":
+            return {"mimeType": JSON, "text": _json_text(summary)}
+        older, newer, view = ids
+        if view not in summary["views"]:
+            raise ToolError(f"diff {older}..{newer} has no current check sheet {view!r}")
+        path = store.diff_file(self.root, older, newer, f"views/{view}")
+        return {"mimeType": JPEG, "blob": jpeg_base64(path, self.max_edge, rings.get(view, []))}
 
     # --- tools -----------------------------------------------------------------------------------
 
@@ -386,12 +550,16 @@ class McpServer:
             raise ToolError(f"place {place!r} has no diff between consecutive commits yet")
         return pair
 
+    def _summary(self, older: str, newer: str) -> tuple[dict, dict[str, list[dict]]]:
+        """The Change_Summary of a diff (with each Region's sheets) and the rings per sheet."""
+        summary = history.change_summary(store.diff_report(self.root, older, newer))
+        summary["older"], summary["newer"] = older, newer
+        return summary, history.region_views(self.root, summary)
+
     def _what_changed(self, args: dict) -> tuple[list[dict], dict]:
         older, newer = self._pair(args)
         with_views = bool(_arg(args, "include_views", bool))
-        summary = history.change_summary(store.diff_report(self.root, older, newer))
-        summary["older"], summary["newer"] = older, newer
-        marks = history.region_views(self.root, summary)
+        summary, marks = self._summary(older, newer)
         text = history.format_summary(summary, views=summary["views"], web_url=history.diff_web_url(older, newer))
         text += (
             "\nRemoved (red) is only in the older commit, added (green) only in the newer one; unfilmed "
@@ -410,15 +578,14 @@ class McpServer:
     def _check_sheet(self, args: dict) -> tuple[list[dict], dict]:
         older = _arg(args, "older", str, required=True)
         newer = _arg(args, "newer", str, required=True)
-        summary = history.change_summary(store.diff_report(self.root, older, newer))
-        summary["older"], summary["newer"] = older, newer
+        summary, rings = self._summary(older, newer)
         views = summary["views"]
         if not views:
             raise ToolError(f"diff {older}..{newer} has no check sheets (render them with `revenant diff --views N`)")
         view = _arg(args, "view", str) or views[0]
         if view not in views:
             raise ToolError(f"no check sheet {view!r}; the sheets are {', '.join(views)}")
-        marks = history.region_views(self.root, summary).get(view, [])
+        marks = rings.get(view, [])
         structured = {"older": older, "newer": newer, "view": view, "rings": marks}
         return [_text(SHEET_LAYOUT), *self._sheet(older, newer, view, marks)], structured
 
@@ -480,8 +647,11 @@ def draw_rings(sheet: Any, marks: Sequence[dict]) -> None:
             )
 
 
-def _error(rid: object, code: int, message: str) -> dict:
-    return {"jsonrpc": "2.0", "id": rid, "error": {"code": code, "message": message}}
+def _error(rid: object, code: int, message: str, data: dict | None = None) -> dict:
+    error: dict = {"code": code, "message": message}
+    if data is not None:
+        error["data"] = data
+    return {"jsonrpc": "2.0", "id": rid, "error": error}
 
 
 def _dumps(obj: dict) -> str:

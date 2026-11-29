@@ -37,6 +37,8 @@ still keeps the new commit's own splat and says why there is no diff.
 3. Diff of two commits (done).
 4. API and web app (done: `revenant serve`, then http://127.0.0.1:8780/; docs/api.md, docs/web.md).
 5. Reading history (done): `revenant log` / `show`, and `revenant mcp` for Kiro's agent (docs/mcp.md).
+6. Local GPU mode (done, not yet run on real footage): `revenant init` / `doctor` / `gui`, every
+   step on a CUDA workstation without Modal (docs/local.md).
 
 ## Out of scope for now
 

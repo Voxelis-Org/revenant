@@ -57,6 +57,7 @@ class RunRequest:
     video_arg: str  # the video argument as the Owner typed it, for the continue command (9.3)
     commit_name: str
     until: Literal["cameras"] | None
+    local: bool = False
 
 
 @dataclass(frozen=True)
@@ -179,6 +180,7 @@ class _Run:
         self.ffprobe, self.decoder, self.colmap = w(t.ffprobe), w(t.decoder), w(t.colmap)
         self.child_runner = w(t.child_runner)
         self.modal_factory = w(t.modal_factory)
+        self.local_train = w(t.local_train) if t.local_train is not None else None
         self.raw_child_runner = t.child_runner
         self.reused_simulated = False
         self.child_simulated = False
@@ -258,10 +260,8 @@ class _Run:
         self.report.placed_images = summary.placed
         self.report.kept_images = summary.kept
 
-    # --- after the gate ---
-
-    def remote_steps(self) -> tuple[str, ...]:
-        """Train on Modal, then clean and check in child processes (1.1, 10.6, 11.1, 11.6, 13.11, 14.10)."""
+    def splat_steps(self) -> tuple[str, ...]:
+        """Train, then clean and validate the resulting splat."""
         paths = self.paths
         self.stage = "train"
         run_id = new_run_id(self.report.run_ids, datetime.now(UTC), secrets.token_hex(3))
@@ -304,6 +304,14 @@ class _Run:
         error: BaseException | None = None
         try:
             try:
+                if self.req.local:
+                    if self.local_train is None:
+                        raise RuntimeError("the local trainer is unavailable")
+                    trainer = self.local_train(paths.scene, paths.trained, step.settings)
+                    digest = sha256_file(paths.trained)
+                    step.versions = dict(trainer.get("versions", {}))
+                    step.counts = {**trainer, "run_id": run_id, "sha256": digest}
+                    return
                 modal = self.tracker.wrap(self.modal_factory())
                 # A Modal tool that can run clean and check remotely does so (AGENTS.md rule 3).
                 remote_runner = getattr(modal, "remote_child_runner", None)
@@ -435,14 +443,14 @@ def run_commit(
             return RunOutcome(EXIT_OK, (f"cameras done: {scene}", f"report: {paths.report.absolute()}", *advice), ())
 
         run.stage = "train"
-        if not approved(env):  # the one Spend_Gate check of the run (9.1)
+        if not req.local and not approved(env):  # the one Spend_Gate check of a Modal run (9.1)
             run.finish("ready_to_train")
             again = f"{ENV_VAR}=1 uv run revenant commit {shlex.quote(req.video_arg)} --name {req.commit_name}"
             if settings.train.prior_mode != "none":
                 again += f" --priors {shlex.quote(settings.train.prior_mode)}"
             return RunOutcome(EXIT_READY, (f"ready to train: {scene}", f"to continue: {again}", *advice), ())
 
-        lines = run.remote_steps()
+        lines = run.splat_steps()
         run.finish("completed")
         return RunOutcome(EXIT_OK, (*lines, *advice), ())
     except Exception as exc:

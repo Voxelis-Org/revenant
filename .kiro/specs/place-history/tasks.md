@@ -57,3 +57,9 @@ passing and one line in `docs/devlog.md`.
   - [x] 4.6 Kiro power `powers/revenant/` (plugin.json, mcp.json via `uvx --from git+...`, skill `place-history`)
     - Checked: `uvx --from <checkout> revenant mcp` with `REVENANT_OUTPUTS` answers initialize and list_places from an installed (not editable) package; `test_kiro_power_is_well_formed`
     - _Requirements: 6.4_
+
+- [x] 5. Caution hints and MCP resources (2026-11-29)
+  - [x] 5.1 `history.CautionHints` (frozen, unmeasured heuristics), `box_overlap`, `caution_notes`, `attach_cautions`; printed by `format_summary`
+    - _Requirements: 7.1-7.5_ · **Property 7** in `test_api_history.py`; CLI and tool output in `test_cli_history.py`, `test_api_mcp.py`
+  - [x] 5.2 `resources/list`, `resources/templates/list`, `resources/read` in `api/mcp.py`; `-32002` for unknown URIs
+    - _Requirements: 4.1, 8.1-8.4_ · `test_api_mcp.py`, Property 5 extended to resource reads; the contract hook checks the capability and templates
