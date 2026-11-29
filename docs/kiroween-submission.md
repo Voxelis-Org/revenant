@@ -8,7 +8,7 @@ Revenant is a Frankenstein entry. It combines FFmpeg video decoding and sharp-fr
 
 ## Desk run results
 
-The bundled demo uses the owner-redacted 3D diff from the November 21 Modal comparison of `test2-a` and `test2-b`. The owner removed private details in SuperSplat. The base capture ran as `20261121-083315-a0a434`, the newer capture ran as `20261120-181614-9ed048`, and the joint registration ID was `0aa11c32c3e1`. [Try the demo locally](../README.md#try-the-desk-comparison) · [Development log](devlog.md)
+The bundled demo uses the owner-redacted 3D diff from the November 21 Modal comparison of `test2-a` and `test2-b`. The owner removed private details in SuperSplat. The base capture ran as `20261121-083315-a0a434`, the newer capture ran as `20261120-181614-9ed048`, and the joint registration ID was `0aa11c32c3e1`. [Live demo](https://revenant.voxelis.in/) · [Try the demo locally](../README.md#try-the-desk-comparison) · [Development log](devlog.md)
 
 | Measured in this run | Result |
 | --- | ---: |
@@ -56,5 +56,5 @@ Use footage and audio you have permission to publish. Choose a public video titl
 The clone-first evaluation path serves the bundled comparison without a Modal account. Open the redacted model, select a removed region, and try both viewpoints. To evaluate the full pipeline, use the local app or CLI with two new captures and either an NVIDIA CUDA workstation in local GPU mode or an authorized Modal account. [Local GPU mode](local.md) [Local evaluation](../README.md#try-the-desk-comparison) · [Compare your own captures](../README.md#compare-your-own-captures)
 
 1. Submit under **Frankenstein** by **December 4, 2026 at 2:00 p.m. PST** (**December 5 at 3:30 a.m. IST**). Include the working demo URL, the public open-source GitHub repository, the project description, the Kiro writeup, and a public YouTube demo under three minutes. Keep `.kiro/` tracked at the repository root. [Official rules](https://kiroween.devpost.com/rules)
-2. After public release is approved, set **Settings → Pages → Build and deployment → Source** to **GitHub Actions**. Run **Publish demo** on `main` and use the URL returned by the deployment. The workflow stages the reviewed demo files. [Publish demo workflow](../.github/workflows/publish-demo.yml)
+2. The demo is live at **https://revenant.voxelis.in/**: a Cloudflare Worker named `revenant` that serves only the reviewed files, on the `voxelis.in` zone like the landing page. Redeploy after changing the demo with `scripts/deploy_demo.sh` (free, needs `npx wrangler login` on the voxelis.in account). The **Publish demo** workflow can still publish the same files to GitHub Pages as a fallback. [Deploy script](../scripts/deploy_demo.sh) · [Worker config](../deploy/cloudflare/wrangler.jsonc)
 3. Verify the deployed still, 3D viewer, and saved viewpoints in a signed-out browser. Keep the demo accessible through **January 29, 2027 at 1:00 p.m. PST**. [Testing requirements](https://kiroween.devpost.com/rules)

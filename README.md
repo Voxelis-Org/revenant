@@ -4,7 +4,7 @@
 
 ## Try the desk comparison
 
-The checkout includes a redacted comparison from two real phone captures. You'll need Git, `uv`, and a browser. `uv` can install Python 3.11. [Install uv](https://docs.astral.sh/uv/getting-started/installation/)
+**Live demo: [revenant.voxelis.in](https://revenant.voxelis.in/)**, the owner-redacted comparison from two real phone captures, in any browser with WebGL. To run it from a checkout instead, you'll need Git, `uv`, and a browser. `uv` can install Python 3.11. [Install uv](https://docs.astral.sh/uv/getting-started/installation/)
 
 ```sh
 git clone https://github.com/Voxelis-Org/revenant.git
@@ -13,7 +13,7 @@ uv sync --locked --python 3.11
 uv run revenant serve
 ```
 
-Open the desk demo, then choose **Explore in 3D**. Orbit the desk, use **Walk** to look around from inside the scene, or select **Play viewpoints** to move between the two reviewed camera positions. Click a flagged region to jump to it. The demo and still are available without a Modal account. The 3D viewer needs WebGL and an internet connection for its pinned renderer. [Open the local desk demo](http://127.0.0.1:8780/demo/index.html)
+Open the desk demo, then choose **Explore in 3D**. Orbit the desk, use **Walk** to look around from inside the scene, or select **Play viewpoints** to move between the two reviewed camera positions. Click a flagged region to jump to it. The demo and still are available without a Modal account. The 3D viewer needs WebGL and an internet connection for its pinned renderer. [Open the live demo](https://revenant.voxelis.in/) · [Local copy, while `revenant serve` runs](http://127.0.0.1:8780/demo/index.html)
 
 ![Redacted desk diff with removed regions highlighted in red](web/demo/assets/desk-diff-redacted.jpg)
 

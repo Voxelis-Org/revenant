@@ -7,9 +7,12 @@ owner's SuperSplat exports, so only their shape is checked, never their content.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import importlib.util
 import json
 import re
+import subprocess
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -78,9 +81,60 @@ def test_local_references_are_relative_and_exist(page: Refs) -> None:
 
 def test_pages_workflow_includes_the_shared_navigation() -> None:
     workflow = (REPO / ".github" / "workflows" / "publish-demo.yml").read_text()
+    assert 'scripts/stage_demo.sh "$RUNNER_TEMP/revenant-demo"' in workflow
+    stage = (REPO / "scripts" / "stage_demo.sh").read_text()
     for name in ("navigation.js", "navigation.css"):
         assert (PAGE / name).is_file()
-        assert f"web/demo/3d/{name}" in workflow
+        assert f"web/demo/3d/{name}" in stage
+
+
+def test_stage_demo_copies_only_the_reviewed_files(tmp_path: Path) -> None:
+    out = tmp_path / "site"
+    subprocess.run([str(REPO / "scripts" / "stage_demo.sh"), str(out)], check=True)
+    staged = sorted(str(f.relative_to(out)) for f in out.rglob("*") if f.is_file())
+    assert staged == [
+        "3d/assets/desk-diff-redacted.splat",
+        "3d/assets/desk-regions.json",
+        "3d/assets/desk-scene.json",
+        "3d/index.html",
+        "3d/navigation.css",
+        "3d/navigation.js",
+        "3d/viewer.css",
+        "3d/viewer.js",
+        "_headers",
+        "assets/desk-diff-redacted.jpg",
+        "demo.css",
+        "index.html",
+    ]
+    (tmp_path / "busy").mkdir()
+    (tmp_path / "busy" / "x").write_text("x")
+    refused = subprocess.run([str(REPO / "scripts" / "stage_demo.sh"), str(tmp_path / "busy")])
+    assert refused.returncode != 0
+
+
+def test_cloudflare_csp_allows_the_import_map_and_the_renderer() -> None:
+    html = (PAGE / "index.html").read_text()
+    body = re.search(r'<script type="importmap">(.*?)</script>', html, re.S)
+    assert body is not None
+    digest = base64.b64encode(hashlib.sha256(body.group(1).encode()).digest()).decode()
+    headers = (REPO / "deploy" / "cloudflare" / "_headers").read_text()
+    csp = next(line for line in headers.splitlines() if "Content-Security-Policy:" in line)
+    script_src = re.search(r"script-src ([^;]+);", csp)
+    assert script_src is not None
+    # Editing the import map changes its hash; update _headers too, or the live 3D page breaks.
+    assert f"'sha256-{digest}'" in script_src.group(1)
+    for url in IMPORT_MAP.values():
+        assert url.startswith("https://cdn.jsdelivr.net/")
+    assert "https://cdn.jsdelivr.net" in script_src.group(1)
+    assert "worker-src 'self' blob:" in csp  # the splat sorter runs in a blob worker
+
+
+def test_cloudflare_worker_serves_the_staged_site_on_revenant_voxelis_in() -> None:
+    config = (REPO / "deploy" / "cloudflare" / "wrangler.jsonc").read_text()
+    assert '"name": "revenant"' in config
+    assert '"directory": "../../dist/demo-site"' in config
+    assert '{ "pattern": "revenant.voxelis.in", "custom_domain": true }' in config
+    assert 'site="$repo/dist/demo-site"' in (REPO / "scripts" / "deploy_demo.sh").read_text()
 
 
 def test_viewer_loads_only_relative_assets_that_exist() -> None:

@@ -1,0 +1,14 @@
+// Cloudflare Worker that serves the public Revenant demo at revenant.voxelis.in as static files.
+// Same setup as the voxelis.in landing page (omniSplat apps/landing). Deploy: scripts/deploy_demo.sh
+{
+  "name": "revenant",
+  "compatibility_date": "2026-11-01",
+  "previews": {},
+  "assets": {
+    // Filled by scripts/stage_demo.sh from an allow-list of reviewed files (git-ignored).
+    "directory": "../../dist/demo-site",
+    "not_found_handling": "404-page",
+    "html_handling": "auto-trailing-slash"
+  },
+  "routes": [{ "pattern": "revenant.voxelis.in", "custom_domain": true }]
+}
