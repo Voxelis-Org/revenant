@@ -86,7 +86,7 @@ Agent can read my places without me copying numbers into the chat.
 
 #### Acceptance Criteria
 
-1. WHEN the MCP_Server receives `initialize`, THE MCP_Server SHALL answer with the client's `protocolVersion` if it supports it and its newest supported version otherwise, `serverInfo` naming `revenant`, `capabilities` with `tools` and `prompts`, and short `instructions`.
+1. WHEN the MCP_Server receives `initialize`, THE MCP_Server SHALL answer with the client's `protocolVersion` if it supports it and its newest supported version otherwise, `serverInfo` naming `revenant`, `capabilities` with `tools`, `prompts` and `resources`, and short `instructions`.
 2. THE MCP_Server SHALL answer `ping`, `tools/list`, `tools/call`, `prompts/list` and `prompts/get`; IF the method is unknown, THEN it SHALL answer error -32601 with the request's id.
 3. IF a line is not valid JSON, THEN THE MCP_Server SHALL answer error -32700 with id null; IF it is JSON but not a JSON-RPC request object, THEN it SHALL answer -32600.
 4. WHEN a message has no `id` (a notification), THE MCP_Server SHALL send nothing back.
@@ -119,3 +119,28 @@ Kiro is enough to ask about my places.
 2. THE repo SHALL hold a steering file with `inclusion: auto` telling the Agent to answer questions about places and changes through the MCP_Server's tools, keep removed and unfilmed apart, and label results from fakes or estimates.
 3. THE repo SHALL hold a steering file with `inclusion: manual` that Kiro offers as a `/shift-handoff` slash command.
 4. THE repo SHALL hold a Kiro power under `powers/revenant/` (Agent Plugins layout: `plugin.json`, `mcp.json`, a `place-history` skill) that starts the same server from the published package with `REVENANT_OUTPUTS` naming the outputs folder, for workspaces other than this repo.
+
+### Requirement 7: Caution hints (added 2026-11-29)
+
+**User Story:** As the Owner, I want a diff to point at findings worth a second look, so that a
+likely false positive is not read as a fact.
+
+#### Acceptance Criteria
+
+1. THE History module SHALL attach to each Region of a Change_Summary a list of caution notes, and to the summary a list of overall notes, derived only from numbers in the Diff_Report (Gaussian counts, region and filmed boxes, unchanged share, fit errors).
+2. THE History module SHALL word every note as a heuristic hint ("may"), never as a measured fact, and keep its thresholds in a frozen dataclass marked as unmeasured heuristics.
+3. THE History module SHALL name in a note only Regions the summary has, and SHALL put an added/removed box-overlap note on both Regions of the pair.
+4. WHEN the status is not `diff`, THE History module SHALL attach no note.
+5. THE History_CLI `show <older>..<newer>` and the `what_changed` tool SHALL print the notes, and say when none fired that a region can still be wrong.
+
+### Requirement 8: MCP resources (added 2026-11-29)
+
+**User Story:** As the Agent's client, I want history as MCP resources, so that the Owner can
+attach a place's log or a diff as context without a tool call.
+
+#### Acceptance Criteria
+
+1. THE MCP_Server SHALL answer `resources/list`, `resources/templates/list` and `resources/read` for `revenant://places`, `revenant://place/{place}/log`, `revenant://commit/{commit}`, `revenant://diff/{older}/{newer}` and `revenant://diff/{older}/{newer}/sheet/{sheet}` (the last as a base64 JPEG blob, ringed like `check_sheet`).
+2. THE MCP_Server SHALL accept in a URI only ids that match the Commit_Name pattern (diff ids also different and without `__`), never a path.
+3. IF a URI has no such form, names something missing or a sheet that is not current, THEN THE MCP_Server SHALL answer error -32002 with `data.uri`; IF `uri` is missing or not a string, THEN -32602.
+4. Reading resources SHALL write nothing under the Outputs_Root (Requirement 5.6).

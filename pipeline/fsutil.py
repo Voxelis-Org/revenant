@@ -65,6 +65,18 @@ def atomic_write_json(path: Path, obj: object) -> None:
     atomic_write_bytes(path, data)
 
 
+@contextmanager
+def file_lock(path: Path, *, blocking: bool = True) -> Iterator[None]:
+    """An advisory lock shared by the local CLI and server. Leave the lock file in place."""
+    import fcntl
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("ab") as file:
+        flags = fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB
+        fcntl.flock(file, flags)
+        yield
+
+
 def sha256_file(path: Path, chunk_bytes: int = 1 << 20) -> str:
     """Lowercase hex SHA-256 of the file's bytes, read in chunks."""
     digest = hashlib.sha256()

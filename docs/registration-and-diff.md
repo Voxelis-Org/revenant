@@ -3,11 +3,13 @@
 With two completed commits, run the comparison and request matched-camera check sheets.
 
 ```sh
-REVENANT_APPROVED_SPEND=1 uv run revenant diff shift-before shift-after --views 3
+REVENANT_APPROVED_SPEND=1 uv run revenant diff shift-before shift-after --views 3   # Modal
+revenant diff shift-before shift-after --views 3                                    # in a local project
 ```
 
-The job runs on Modal and writes `registration.json`, `diff.json`, and `report.json` under
-`outputs/_diffs/<older>__<newer>/`. A successful comparison adds `placed.json`, `diff.ply`,
+The job runs on Modal, or on the workstation's GPU in a local project or with `--local`. It writes
+`registration.json`, `diff.json`, and `report.json` under `outputs/_diffs/<older>__<newer>/`
+(`.revenant/outputs/_diffs/` in a local project). [Local GPU mode](local.md) A successful comparison adds `placed.json`, `diff.ply`,
 `newer_aligned.ply`, and `older_shown.ply` in the older commit's coordinate frame. `--views N`
 requests PNG check sheets in `views/` after the comparison succeeds. The report lists the sheets
 made available by the current run.

@@ -163,17 +163,19 @@ class JobQueue:
         launcher: Launcher,
         *,
         approved: bool,
-        max_jobs: int = 5,
+        local: bool = False,
+        max_jobs: int | None = 5,
         env: Mapping[str, str] | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
-        if max_jobs < 0:
+        if max_jobs is not None and max_jobs < 0:
             raise ValueError(f"max_jobs must be 0 or more, got {max_jobs}")
         self._root = Path(root)
         self._folder = self._root / JOBS_FOLDER
         self._launcher = launcher
         self._approved = bool(approved)
-        self._max_jobs = int(max_jobs)
+        self.local = local
+        self._max_jobs = max_jobs
         self._env = dict(os.environ if env is None else env)
         self._clock = clock
         self._lock = threading.Lock()
@@ -194,24 +196,24 @@ class JobQueue:
         return self._approved
 
     @property
-    def max_jobs(self) -> int:
+    def max_jobs(self) -> int | None:
         return self._max_jobs
 
-    def jobs_left(self) -> int:
+    def jobs_left(self) -> int | None:
         with self._lock:
-            return max(0, self._max_jobs - self._accepted)
+            return None if self._max_jobs is None else max(0, self._max_jobs - self._accepted)
 
     def check_can_submit(self) -> None:
         with self._lock:
             self._check_can_submit()
 
     def _check_can_submit(self) -> None:
-        if not self._approved:
+        if not self.local and not self._approved:
             raise SpendRefused(
                 "spend is not approved, so this server accepts no commit or diff jobs; "
                 f"restart it with `{ENV_VAR}=1 uv run revenant serve`"
             )
-        if self._accepted >= self._max_jobs:
+        if self._max_jobs is not None and self._accepted >= self._max_jobs:
             raise JobLimit(
                 f"this server has accepted its limit of {self._max_jobs} jobs (follow-up diffs count); "
                 "restart it, with a higher --max-jobs if needed, to run more"
@@ -242,6 +244,8 @@ class JobQueue:
             raise BadRequest("priors must be none, depth or walls")
         if priors != "none":
             args.extend(("--priors", priors))
+        if self.local:
+            args.append("--local")
         with self._lock:
             self._check_can_submit()
             for job in self._jobs.values():
@@ -271,6 +275,8 @@ class JobQueue:
         parent_job = self._jobs.get(parent) if parent is not None else None
         place = parent_job["place"] if parent_job is not None else None
         args = ["diff", older, newer, "--views", str(DIFF_VIEWS)]
+        if self.local:
+            args.append("--local")
         return self._add("diff", args, older=older, newer=newer, place=place, parent=parent)
 
     def _add(self, kind: str, args: list[str], **fields: object) -> dict:

@@ -2,17 +2,19 @@
 
 `revenant serve [--port 8780] [--max-jobs 5]` serves the API on **127.0.0.1 only**. It reads
 and writes `outputs/` and runs `revenant commit` / `revenant diff` as child processes, one at a
-time. There are no accounts (out of scope); the guards below keep other web pages and other
+time. In a local project it uses `.revenant/outputs/`. There are no accounts (out of scope); the guards below keep other web pages and other
 machines from using it.
 
-## Spend
+## Job backends
 
-Commit and diff jobs run on Modal and spend money. The server checks the Spend_Gate once at
+Outside a project, the server defaults to Modal for commit and diff jobs. The server checks the Spend_Gate once at
 start: `REVENANT_APPROVED_SPEND=1 uv run revenant serve` accepts jobs, without it every
 job request gets `403 spend_not_approved` before any upload is read. Child processes inherit
 the server's environment. `--max-jobs` caps the jobs one server process accepts (follow-up
 diffs count); past it requests get `429 job_limit`. Tests never set the variable: they pass
-`approved=True` to `JobQueue` with a fake launcher.
+`approved=True` to `JobQueue` with a fake launcher. A local project or `serve --local` runs jobs
+on the workstation without spend approval or a default job limit. Local child commands include
+`--local` in their recorded arguments. [Local GPU setup](local.md)
 
 ## Storage
 
@@ -42,7 +44,7 @@ adopted into a place.
 
 | Method and path | Body | Answer |
 |---|---|---|
-| GET `/health` | | `{"ok": true, "spend_approved": bool, "jobs_left": int, "max_upload_bytes": int}` |
+| GET `/health` | | `{"ok": true, "backend": "local" or "modal", "spend_approved": bool, "jobs_left": int or null, "max_upload_bytes": int}` (`null` means unlimited) |
 | GET `/places` | | `{"places": [place_item]}` |
 | POST `/places` | `{"place": str, "commits": [str]}` (commits optional, existing completed commits) | 201 place_detail |
 | GET `/places/<place>` | | place_detail, each commit with `"job"`: its latest job or null |
@@ -50,7 +52,7 @@ adopted into a place.
 | DELETE `/places/<place>/commits/<commit>` | | 200 place_detail (manifest only; outputs stay) |
 | GET `/commits` | | `{"commits": [commit_summary]}` |
 | GET `/commits/<commit>` | | the Report with step seconds, `loss_log`, `dropped_names`, `has_splat`, capture coverage and training `geometry` when available |
-| GET `/commits/<commit>/sparse` | | camera solve as JSON (points capped at 60,000) |
+| GET `/commits/<commit>/sparse` | | camera solve as JSON (points capped at 60,000), with centres and forward and picture-up vectors in sorted frame order |
 | GET `/commits/<commit>/files/<path>` | | `splat/clean.ply`, `scene/images/<img>`, `frames/<img>`, `reports/<step>.json` |
 | GET `/diffs` | | `{"diffs": [diff_summary]}` |
 | POST `/diffs` | `{"older": str, "newer": str}` (both completed) | 202 job |
@@ -62,7 +64,7 @@ adopted into a place.
 Upload rules (PUT commit): place exists (404), commit name valid and free of `__` (400; diff
 folders join two names with `__`, so `a__b` + `c` and `a` + `b__c` would share one), name unused: no
 `outputs/<commit>/` folder and not in any place (409), a supported geometry mode (400 for an invalid
-or repeated `priors` value), spend approved and job limit not reached
+or repeated `priors` value), spend approved for Modal and any job limit not reached
 (403 / 429), `Content-Length` present (400) and at most 2 GiB (413), all checked before the body
 is read. The body is streamed to `_uploads/<commit>/video<ext>` (extension from
 `Content-Type`: video/mp4 .mp4, video/quicktime .mov, video/x-m4v .m4v, video/webm .webm,
@@ -72,11 +74,11 @@ and a commit job queued; its follow-up diff is against the place's previous comm
 is refused at that point (the limit reached by another upload meanwhile), the video and the
 manifest entry are removed again. Two uploads of one name at once: the second gets 409.
 A refused upload's body is never read, so a browser may see the connection close instead of the
-JSON answer: clients check `/health` (`spend_approved`, `jobs_left`) before sending a video.
+JSON answer: clients check `/health` (`backend`, `spend_approved`, `jobs_left`) before sending a video.
 
 ### Upload a capture with wall refinement
 
-With the server started with spend approved and a place named `workshop` already created, send
+With a local server or a Modal server started with spend approved, create a place named `workshop` and send
 the video as the request body. The example disables the automatic follow-up diff.
 
 ```sh
@@ -91,6 +93,36 @@ The `202` response includes a job ID. Poll `/api/v1/jobs/<job_id>` until it fini
 Look at `requested`, `used`, and `warning` for the selected mode and any fallback. The report also
 records `prior_frames`, `seeds`, `supervised_steps`, and available `depth` and `walls` results.
 Commit reports created before geometry reporting return `geometry: null`. [Geometry priors](reconstruction-notes.md#optional-geometry-priors)
+
+## Files
+
+Every file answer (`/commits/<commit>/files/...`, `/diffs/<older>/<newer>/files/...` and the web
+app's files) supports byte ranges and revalidation (`api/ranges.py`, RFC 9110). That way videos can
+seek, a broken splat download can resume, and the web app does not download the same splat again
+on every route change.
+
+| Request | Answer |
+|---|---|
+| plain GET | 200, `Accept-Ranges: bytes`, `ETag`, `Content-Length` |
+| `Range: bytes=a-b`, `bytes=a-` or `bytes=-n` (one range) | 206 with `Content-Range: bytes a-b/size` and that range's `Content-Length`. The end is clamped to the last byte |
+| a range that starts at or past the end, or `bytes=-0` | 416 `range_not_satisfiable` (JSON) with `Content-Range: bytes */size` |
+| a malformed range, another unit or several ranges | the whole file, 200 (RFC 9110 lets a server ignore Range) |
+| `If-None-Match` naming the current ETag (weak comparison), or `*` | 304, no body, checked before Range |
+| `If-Range` equal to the current ETag | the range (206). A different ETag, a weak one or a date gets the whole file (200) |
+| HEAD | the headers GET would send, with no body. HEAD works on every GET path, and the Host guard still applies |
+
+The ETag is strong: `"<inode>-<size>-<mtime_ns>"` in hex. It changes whenever the file is
+replaced, because outputs are always written atomically (temp file, then `os.replace`). A partial
+body is read and sent in 1 MiB pieces, and a full one through `wsgi.file_wrapper`. A file is
+never read into memory whole.
+
+Caching: `.json` files (step reports, which change while a job runs) keep
+`Cache-Control: no-store`, like every JSON answer. Everything else (`.ply`, `.png`, `.jpg`,
+videos, the web app's HTML and JS) gets `Cache-Control: no-cache`. The browser keeps the file but
+revalidates it with `If-None-Match` before each use, which costs one 304 with no body. We do not
+use `max-age`/`immutable` because a commit folder can be rebuilt under the same name, and the web
+app's files change during development. A stale splat would show the wrong place. `no-cache` with
+an ETag avoids that and still skips the download.
 
 ## Shapes
 

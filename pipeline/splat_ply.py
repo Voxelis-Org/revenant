@@ -95,10 +95,11 @@ _ALL_STANDARD = frozenset(standard_names(3, True))
 
 
 def _parse_header_bytes(head: bytes, path: Path) -> PlyHeader:
-    end = head.find(b"end_header\n")
+    # end_header as a line of its own: a comment or a property name may contain the word
+    end = head.find(b"\nend_header\n") + 1
     if not head.startswith(b"ply\n") and not head.startswith(b"ply\r\n"):
         raise PlyFormatError(path, "not a PLY header")
-    if end < 0:
+    if end < 1:
         raise PlyFormatError(path, f"not a PLY header (no end_header in the first {HEADER_LIMIT} bytes)")
     body_offset = end + len(b"end_header\n")
     try:

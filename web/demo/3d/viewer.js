@@ -3,21 +3,20 @@
 // every path is relative (Pages serves under a subpath), and the viewer runs without
 // SharedArrayBuffer, since Pages cannot send the COOP / COEP headers that would enable it.
 // The tricks around GaussianSplats3D come from ../../viewer.js (the web app's viewer).
-//
+import { mountNavigation } from "./navigation.js";
+
 const ASSETS = "./assets/";
 const MODES = {
   diff: { name: "the redacted diff", caption: "Diff · Owner-redacted view" },
   before: { name: "Before", caption: "Before · Owner-redacted view" },
   after: { name: "After", caption: "After · Owner-redacted view" },
 };
-const FLY_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "KeyQ", "KeyE"]);
 const MAX_FOV = 75; // degrees; a tall phone screen widens the view up to this
-const FLY_MS = 750;
-const REDUCED_MOTION = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const COARSE = matchMedia("(pointer: coarse)").matches;
 
 const $ = (id) => document.getElementById(id);
 const el = {
+  stage: $("stage"),
   host: $("canvas-host"),
   modes: $("modes"),
   caption: $("caption"),
@@ -42,11 +41,7 @@ const state = {
   view: null, // {viewer, host, processing, loading}: the scene drawn now
   releasing: Promise.resolve(), // GPU release of earlier views, in order
   token: 0, // bumped by every load; a load whose token is stale stops quietly
-  anim: 0,
-  held: new Set(),
-  flyFrame: 0,
-  flyLast: 0,
-  flySpeed: 1,
+  speed: 1,
   fov: { x: 55, y: 32 }, // the phone's field of view, degrees (from the camera solve)
   up: [0, -1, 0], // the scene's up (desk-scene.json); COLMAP's -y until it loads
 };
@@ -84,13 +79,6 @@ function hasWebGL2() {
   } catch {
     return false;
   }
-}
-
-/** True while the user types into a field, so keys belong to the field. */
-function typing(e) {
-  const t = e.target;
-  if (e.isComposing || !t || t === window || t === document) return false;
-  return Boolean(t.isContentEditable || (t.closest && t.closest("input, textarea, select")));
 }
 
 // --- status and notices --------------------------------------------------------------------------
@@ -230,11 +218,7 @@ function writeHash(region = null) {
 }
 
 function currentCamera() {
-  const v = state.view && state.view.viewer;
-  if (!v || !v.camera || !v.controls) return null;
-  const p = v.camera.position;
-  const t = v.controls.target;
-  return { p: [p.x, p.y, p.z], look: [t.x, t.y, t.z] };
+  return state.nav.position();
 }
 
 /** The phone's vertical field of view, widened so its horizontal one fits a narrow w x h view. */
@@ -254,7 +238,7 @@ function fitFov() {
 function dropView() {
   const v = state.view;
   state.view = null;
-  stopMotion();
+  state.nav.setView(null);
   if (v) {
     try {
       v.viewer.stop();
@@ -374,40 +358,13 @@ async function show(mode, cam, region = null) {
   if (token !== state.token || state.view !== view) return;
   view.processing = false;
   viewer.start();
+  state.nav.setView({ camera: viewer.camera, controls: viewer.controls, speed: state.speed }, startCamera());
   hideStatus();
   const count = viewer.splatMesh && viewer.splatMesh.getSplatCount ? viewer.splatMesh.getSplatCount() : null;
   setShown(`${file}: ${count == null ? "?" : fmt(count)} splats${bytes ? `, ${mb(bytes)} MB` : ""}`);
 }
 
 // --- camera moves --------------------------------------------------------------------------------
-
-function stopMotion() {
-  if (state.anim) cancelAnimationFrame(state.anim);
-  state.anim = 0;
-}
-
-/** Glide the camera to `position`, looking at `target` (a jump with reduced motion). */
-function flyTo(position, target) {
-  const v = state.view && state.view.viewer;
-  if (!v || !v.camera || !v.controls || !THREE) return false;
-  const cam = v.camera;
-  const ctl = v.controls;
-  const p0 = cam.position.clone();
-  const t0 = ctl.target.clone();
-  const p1 = new THREE.Vector3(...position);
-  const t1 = new THREE.Vector3(...target);
-  stopMotion();
-  const start = performance.now();
-  const step = (now) => {
-    const k = REDUCED_MOTION ? 1 : Math.min(1, (now - start) / FLY_MS);
-    const e = k < 0.5 ? 4 * k * k * k : 1 - (-2 * k + 2) ** 3 / 2; // ease in-out
-    cam.position.lerpVectors(p0, p1, e);
-    ctl.target.lerpVectors(t0, t1, e);
-    state.anim = k < 1 ? requestAnimationFrame(step) : 0;
-  };
-  state.anim = requestAnimationFrame(step);
-  return true;
-}
 
 /** The camera position that shows a box (centre, size) whole, looking along `dir`, for a
  * vertical field of view `fov` (degrees) and an `aspect` (width / height); `margin` widens the
@@ -443,7 +400,7 @@ function flyToRegion(i) {
   if (!r || !state.view || !state.view.viewer.camera || !state.view.viewer.controls) return notReady();
   markRegion(i);
   writeHash(i);
-  flyTo(frameFromHere(r.centre, r.size, viewDirection()), r.centre);
+  state.nav.goTo({ p: frameFromHere(r.centre, r.size, viewDirection()), look: r.centre });
 }
 
 function flyToViewpoint(i) {
@@ -451,7 +408,7 @@ function flyToViewpoint(i) {
   if (!vp || !state.view) return notReady();
   markRegion(-1);
   writeHash();
-  flyTo(vp.position, vp.look);
+  state.nav.goToStop(i);
 }
 
 function regionsBox() {
@@ -469,64 +426,16 @@ function regionsBox() {
 
 function flyToAll() {
   if (!state.view || !state.view.viewer.camera || !state.view.viewer.controls) return notReady();
-  const cam = startCamera();
   markRegion(-1);
   writeHash();
-  flyTo(cam.p, cam.look);
+  state.nav.resetView();
 }
-
-// --- keys: modes, reset and W A S D fly ----------------------------------------------------------
-// W/S forward and back, A/D sideways, Q/E down and up, Shift faster. The orbit target moves with
-// the camera, so dragging still orbits around what is in front of you.
 
 function onKeyDown(e) {
-  if (typing(e) || e.ctrlKey || e.metaKey || e.altKey) return;
-  if (e.key === "Shift") state.held.add("Shift");
+  if (e.target !== el.stage || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
   const digit = { Digit1: "diff", Digit2: "before", Digit3: "after" }[e.code];
-  if (digit && !e.repeat) {
-    if (digit !== state.mode) show(digit);
-    return;
-  }
-  if (e.code === "KeyR" && !e.repeat) {
-    flyToAll();
-    return;
-  }
-  if (!FLY_KEYS.has(e.code) || !state.view) return;
-  state.held.add(e.code);
-  e.preventDefault();
-  stopMotion();
-  if (!state.flyFrame) {
-    state.flyLast = performance.now();
-    state.flyFrame = requestAnimationFrame(flyStep);
-  }
-}
-
-function flyStep(now) {
-  state.flyFrame = 0;
-  const dt = Math.min(0.1, (now - state.flyLast) / 1000);
-  state.flyLast = now;
-  const v = state.view && state.view.viewer;
-  const flying = [...FLY_KEYS].some((k) => state.held.has(k));
-  if (v && v.camera && v.controls && flying) {
-    const cam = v.camera;
-    const fwd = new THREE.Vector3();
-    cam.getWorldDirection(fwd);
-    const up = cam.up.clone().normalize();
-    const right = new THREE.Vector3().crossVectors(fwd, up).normalize();
-    const move = new THREE.Vector3();
-    if (state.held.has("KeyW")) move.add(fwd);
-    if (state.held.has("KeyS")) move.sub(fwd);
-    if (state.held.has("KeyD")) move.add(right);
-    if (state.held.has("KeyA")) move.sub(right);
-    if (state.held.has("KeyE")) move.add(up);
-    if (state.held.has("KeyQ")) move.sub(up);
-    if (move.lengthSq() > 0) {
-      move.normalize().multiplyScalar(state.flySpeed * (state.held.has("Shift") ? 3 : 1) * dt);
-      cam.position.add(move);
-      v.controls.target.add(move);
-    }
-  }
-  if (flying && state.view) state.flyFrame = requestAnimationFrame(flyStep);
+  if (digit && digit !== state.mode) show(digit);
+  if (e.code === "KeyR") flyToAll();
 }
 
 function wireControls() {
@@ -535,18 +444,14 @@ function wireControls() {
       if (b.dataset.mode !== state.mode || !state.view) show(b.dataset.mode);
     });
   }
-  window.addEventListener("keydown", onKeyDown);
-  window.addEventListener("keyup", (e) => {
-    state.held.delete(e.code);
-    if (e.key === "Shift") state.held.delete("Shift");
-  });
-  window.addEventListener("blur", () => state.held.clear());
+  el.stage.addEventListener("keydown", onKeyDown);
   new ResizeObserver(fitFov).observe(el.host);
 }
 
 // --- start ---------------------------------------------------------------------------------------
 
 async function main() {
+  state.nav = mountNavigation(el.stage, el.host);
   wireControls();
   const [scene, regions] = await Promise.all([getJSON("desk-scene.json"), getJSON("desk-regions.json")]);
   state.scene = { viewpoints: [], files: {}, run: {}, ...scene };
@@ -560,7 +465,10 @@ async function main() {
   if (vp && vp.fov_x_deg && vp.fov_y_deg) state.fov = { x: vp.fov_x_deg, y: vp.fov_y_deg };
   if (Array.isArray(state.scene.up) && state.scene.up.length === 3) state.up = state.scene.up;
   const box = regionsBox();
-  state.flySpeed = 0.25 * Math.hypot(...box.size); // the changed area's size per 4 s
+  state.speed = 0.25 * Math.hypot(...box.size); // the changed area's size per 4 s
+  state.nav.setTrack(state.scene.viewpoints.map(({ position, look, label }) => ({ p: position, look, label })), {
+    label: "Viewpoints",
+  });
   renderPanel();
 
   if (!hasWebGL2()) {

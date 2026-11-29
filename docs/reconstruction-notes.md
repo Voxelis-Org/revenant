@@ -8,7 +8,7 @@ the runs used for measured results. [Settings](../pipeline/settings.py) · [Deve
 
 | Part | Version | Note |
 |---|---|---|
-| COLMAP | 4.2.1, CPU build | Pinned in the Modal cameras image |
+| COLMAP | 4.2.1, CPU build | Pinned in the Modal cameras image; install the same version for local mode |
 | gsplat | 1.5.3, built from the hash-checked PyPI sdist | the prebuilt wheel compiles CUDA at first import |
 | torch | 2.6.0 + cu124 on `nvidia/cuda:12.4.1-devel` | CUDA archs 8.0, 8.6, 8.9, 9.0 |
 | numpy / Pillow / scipy | 2.2.6 / 12.3.0 / 1.15.3 | CPU processing and checks |
@@ -20,7 +20,9 @@ The default `revenant commit` runs frame selection, camera solving, training, cl
 validation on Modal. The local CLI checks the spend gate before cloud work and downloads the
 scene, reports, and splats to `outputs/<commit>/`. `--until cameras` stops after the scene is
 ready. Run the same video and name again to reuse that scene and continue to training.
-`--local` switches frames and cameras to a host with FFmpeg, FFprobe, and COLMAP 4.2.1.
+In an initialized project, or with `--local`, every step runs on the workstation: FFmpeg and
+COLMAP 4.2.1 on the CPU, and training, depth priors, and diff renders on a CUDA GPU with the same
+settings as Modal. [Local GPU mode](local.md)
 
 ## Frames
 
@@ -78,7 +80,7 @@ densification thresholds.
 
 ## Optional geometry priors
 
-Use `revenant commit … --priors depth` to estimate depth on Modal with MoGe-2 ViT-B Normal.
+Use `revenant commit … --priors depth` to estimate depth with MoGe-2 ViT-B Normal, on Modal or on the local GPU after the [optional install](local.md#optional-depth-and-wall-priors).
 Each frame is calibrated to the COLMAP points that frame observed. The fit compares inverse
 depths robustly and keeps only frames with enough agreeing points. Missing pixels stay missing.
 The model source and weights are pinned, and the image verifies the checkpoint hash at build time.

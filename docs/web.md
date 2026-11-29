@@ -1,8 +1,6 @@
 # Web app (build order step 4)
 
-Run `uv run revenant serve` and open http://127.0.0.1:8780/. In a fresh checkout, open
-[/demo/index.html](http://127.0.0.1:8780/demo/index.html) for the bundled, owner-redacted comparison.
-The 3D views need WebGL and access to the pinned renderer on jsDelivr. [HTTP API](api.md)
+Run `revenant gui` in a [local project](local.md) to open it in your browser, or run `uv run revenant serve` and open the [local app](http://127.0.0.1:8780/) or the [redacted demo](http://127.0.0.1:8780/demo/index.html). The 3D views need WebGL and access to the pinned renderer on jsDelivr. [HTTP API](api.md)
 
 ## Pages
 
@@ -20,20 +18,21 @@ A place page polls every 3 s while one of its jobs is queued or running, a job p
 "Remove from place" only edits the place's list; the commit's files in `outputs/` stay.
 In **Add a commit**, choose **Standard**, **Depth priors**, or **Depth + wall refinement**. The commit page shows the mode used and any fallback. [Geometry priors](reconstruction-notes.md#optional-geometry-priors)
 
-## What needs spend approval
+## Local and Modal jobs
 
-Viewing never spends money. Uploading a video (a commit job) and starting a diff run on Modal,
-so the server must be started with `REVENANT_APPROVED_SPEND=1 uv run revenant serve`. Before an
-upload the page asks `/health` and sends nothing when paid jobs are off or no jobs are left
-(`--max-jobs`, default 5); the header shows which.
+Run `revenant gui` from an initialized project to open the app in local GPU mode. Uploads and
+diffs use the workstation, and the header shows **Local GPU**. [Workstation setup](local.md)
+
+For a Modal server, viewing is free. To accept commit and diff jobs, start the server with
+`REVENANT_APPROVED_SPEND=1 uv run revenant serve`. The app checks `/health` before starting a
+job. The server header shows approval and the remaining job count. `--max-jobs` defaults to
+five for Modal.
 
 ## 3D controls
 
-- Left drag: orbit. Scroll: zoom. Right drag: pan.
-- W A S D: move forward, left, back, right. Q / E: down / up. Shift: faster.
+- **Orbit** supports drag, pan, and zoom. **Walk** looks around in place and adds movement buttons on touch screens.
+- Focus the viewer, then use WASD or arrows to move, Q / E for height, or Space to play and pause. Scrub the camera path or jump to a **Check-sheet camera** when the recorded solve matches the diff.
 
 ## Export evidence
 
-On a diff with check sheets, open **Review and export evidence**, select an angle and use **Wipe**.
-**Download evidence** saves one HTML file with the selected sheet, provenance, and a handoff note.
-The export contains the source photo from that sheet. Review it before sharing.
+Open **Review and export evidence**, select a check sheet, and use **Wipe** to compare the aligned views. **Download evidence** saves the sheet, provenance, and a handoff note as one HTML file. Review the source photo in the export before sharing.

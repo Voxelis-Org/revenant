@@ -195,12 +195,8 @@ def register_step(newer: str, job_id: str) -> dict:
     """Joint COLMAP solve of runs/<newer>/<job>/input/{older,newer}/{match,solved}; writes
     registration.json and, when the commits line up, placed/scene: the newer commit's frames
     (input/newer/frames) with the joint solve's poses in the older frame (pipeline/place.py)."""
-    import numpy as np
-
+    from infra.reconstruction import register_and_place
     from pipeline.fsutil import atomic_write_json
-    from pipeline.place import place_newer
-    from pipeline.register import Sim3, register_commits
-    from pipeline.settings import Settings
     from pipeline.tools import ColmapCli
 
     job_dir = Path(VOLUME_MOUNT) / volume_run_dir(newer, job_id)
@@ -209,31 +205,19 @@ def register_step(newer: str, job_id: str) -> dict:
     local = Path("/tmp/reg-in")
     shutil.rmtree(local, ignore_errors=True)
     _copy_tree(job_dir / "input", local)
-    s = Settings()
-    colmap = ColmapCli()
-    result = register_commits(
+    shutil.rmtree(job_dir / "placed", ignore_errors=True)
+    scene = Path("/tmp/placed/scene")
+    result = register_and_place(
         work,
         local / "older/match",
         local / "older/solved",
         local / "newer/match",
         local / "newer/solved",
-        colmap,
-        s.cameras,
-        s.register,
+        local / "newer/frames",
+        scene,
+        colmap=ColmapCli(),
     )
-    shutil.rmtree(job_dir / "placed", ignore_errors=True)
-    if result.get("ok") and result.get("model_folder"):
-        scene = Path("/tmp/placed/scene")
-        result["placed"] = place_newer(
-            work / "sparse" / result["model_folder"],
-            local / "newer/frames",
-            Path("/tmp/place-work"),
-            scene,
-            Sim3.from_matrix(np.array(result["joint_to_older"])),
-            colmap,
-            s.cameras.tie_points,
-            s.register.tool_timeout_s,
-        )
+    if result.get("placed"):
         _copy_tree(scene, job_dir / "placed" / "scene")
     _copy_tree(work / "logs", job_dir / "logs")
     _copy_tree(work / "sparse", job_dir / "sparse")
@@ -287,58 +271,25 @@ def train_placed(newer: str, job_id: str, settings: dict, *, prior_info: dict | 
 def render_views(older: str, older_run: str, newer: str, job_id: str, count: int = 6) -> dict:
     """For checking a diff by eye: from `count` of the older commit's cameras, spread over its
     video, a 2 x 2 sheet (its photo, older_shown.ply, newer_aligned.ply, diff.ply) as PNG bytes."""
-    import io
-
-    import numpy as np
-    from PIL import Image
-
-    from infra.modal.render import gsplat_renderer
-    from pipeline.scene import read_scene
-    from pipeline.splat_ply import read_splat
+    from infra.reconstruction import view_sheets
 
     vol = Path(VOLUME_MOUNT)
     old_dir = vol / volume_run_dir(older, older_run)
     job_dir = vol / volume_run_dir(newer, job_id)
     runs_volume.reload()
-    scene = read_scene(old_dir / "scene")
-    names = ("older_shown.ply", "newer_aligned.ply", "diff.ply")
-    renders = {n: gsplat_renderer(read_splat(job_dir / n)) for n in names if (job_dir / n).is_file()}
-    picks = np.linspace(0, len(scene.names) - 1, max(1, count)).round().astype(int)
-    out = {}
-    for i in sorted(set(picks.tolist())):
-        w2c, k = np.asarray(scene.world_to_cam[i]), np.asarray(scene.K[i], dtype=np.float64).copy()
-        f = min(1.0, 800 / max(int(scene.sizes[i, 0]), int(scene.sizes[i, 1])))
-        k[:2] *= f
-        w, h = max(1, round(int(scene.sizes[i, 0]) * f)), max(1, round(int(scene.sizes[i, 1]) * f))
-        tiles = [np.asarray(Image.open(scene.image_paths[i]).convert("RGB").resize((w, h)))]
-        for n in names:
-            rgb = renders[n](w2c, k, w, h)[0] if n in renders else np.zeros((h, w, 3))
-            tiles.append((np.clip(rgb, 0, 1) * 255).astype(np.uint8))
-        sheet = np.concatenate([np.concatenate(tiles[:2], axis=1), np.concatenate(tiles[2:], axis=1)], axis=0)
-        buf = io.BytesIO()
-        Image.fromarray(sheet).save(buf, format="PNG")
-        out[scene.names[i].rsplit(".", 1)[0] + ".png"] = buf.getvalue()
-    return out
+    return dict(view_sheets(old_dir / "scene", job_dir, count))
 
 
 @app.function(image=post_image, volumes={VOLUME_MOUNT: runs_volume}, timeout=1800, retries=0, cpu=4.0, memory=16384)
 def clean_placed(newer: str, job_id: str) -> dict:
     """The commit cleanup (pipeline/cleanup.py) of placed/trained.ply into placed/clean.ply."""
-    import dataclasses
-
-    from pipeline.cleanup import clean_splat
+    from infra.reconstruction import clean_placement
     from pipeline.fsutil import atomic_write_json
-    from pipeline.settings import Settings
-    from pipeline.tools import scipy_kdtree
 
     job_dir = Path(VOLUME_MOUNT) / volume_run_dir(newer, job_id)
     runs_volume.reload()
     placed = job_dir / "placed"
-    counts = dataclasses.asdict(
-        clean_splat(
-            placed / "trained.ply", placed / "clean.ply", Settings().clean, scipy_kdtree, scene_dir=placed / "scene"
-        )
-    )
+    counts = clean_placement(placed)
     atomic_write_json(placed / "clean.json", counts)
     runs_volume.commit()
     return counts
@@ -358,33 +309,12 @@ def diff_step(older: str, older_run: str, newer: str, job_id: str) -> dict:
     """Diff of the older commit's clean.ply and the placed newer splat (placed/clean.ply), both
     in the older frame; writes diff.json, and diff.ply, newer_aligned.ply and older_shown.ply
     into the job folder."""
-    from infra.modal.render import gsplat_renderer
-    from pipeline.diff import diff_commits
-    from pipeline.fsutil import atomic_write_json
-    from pipeline.scene import read_scene
-    from pipeline.settings import Settings
-    from pipeline.splat_ply import read_splat, write_splat
+    from infra.reconstruction import compare
 
     vol = Path(VOLUME_MOUNT)
     old_dir = vol / volume_run_dir(older, older_run)
     job_dir = vol / volume_run_dir(newer, job_id)
     runs_volume.reload()
-    for name in ("diff.ply", "newer_aligned.ply", "older_shown.ply"):
-        (job_dir / name).unlink(missing_ok=True)
-    result = diff_commits(
-        read_splat(old_dir / "splat/clean.ply"),
-        read_splat(job_dir / "placed/clean.ply"),
-        read_scene(old_dir / "scene"),
-        read_scene(job_dir / "placed/scene"),
-        gsplat_renderer,
-        Settings().diff,
-        lambda line: print(line, flush=True),
-    )
-    write_splat(job_dir / "newer_aligned.ply", result.newer_aligned)
-    write_splat(job_dir / "older_shown.ply", result.older_shown)
-    if result.diff is not None:
-        write_splat(job_dir / "diff.ply", result.diff)
-    out = json.loads(json.dumps({"ok": result.ok, "reason": result.reason, "counts": result.counts}, default=float))
-    atomic_write_json(job_dir / "diff.json", out)
+    result = compare(old_dir, job_dir / "placed", job_dir)
     runs_volume.commit()
-    return out
+    return result

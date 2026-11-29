@@ -1,4 +1,4 @@
-"""Tests for api/history.py (spec place-history, Properties 1-3). CPU only, synthetic files.
+"""Tests for api/history.py (spec place-history, Properties 1-3 and 7). CPU only, synthetic files.
 
 DESK is the diff report of the real desk run test2-a -> test2-b (2026-11-21), trimmed and copied
 here as a fixture: the numbers are the run's, nothing is re-measured by these tests.
@@ -6,6 +6,7 @@ here as a fixture: the numbers are the run's, nothing is re-measured by these te
 
 from __future__ import annotations
 
+import re
 import string
 import tempfile
 from pathlib import Path
@@ -287,3 +288,170 @@ def test_region_views_project_centres_into_the_sheets(tmp_path: Path) -> None:
     assert "in_views" not in other_run["regions"][0]
     no_solve = history.change_summary({**report, "older": "b"})
     assert history.region_views(tmp_path, no_solve) == {}
+
+
+# --- caution hints (Property 7) ------------------------------------------------------------------
+# Synthetic boxes and counts: these tests check that the rules fire as written, not that a hinted
+# region is really wrong (the thresholds are unmeasured heuristics).
+
+
+def _region(kind: str, n: int, lo: list[float], hi: list[float]) -> dict:
+    return {"kind": kind, "gaussians": n, "box_min": lo, "box_max": hi}
+
+
+HINTED = {
+    "older": "a",
+    "newer": "b",
+    "status": "diff",
+    "registration": {"rms_older_share": 0.01, "rms_newer_share": 0.045},
+    "counts": {
+        "same_share": 0.55,
+        "box_min": [0, 0, 0],
+        "box_max": [10, 10, 10],
+        "regions": [
+            _region("removed", 9000, [4, 4, 4], [6, 6, 6]),
+            _region("added", 8000, [5, 5, 5], [7, 7, 7]),  # shares 1/8 of either box with the removed one
+            _region("removed", 1500, [0.2, 3, 3], [1, 4, 4]),  # small, and at the -x face
+        ],
+    },
+}
+
+
+def test_caution_notes_fire_as_written() -> None:
+    s = history.change_summary(HINTED)
+    big, added, small = s["regions"]
+    assert big["cautions"] == [
+        "Region 1 (removed) may have moved rather than gone: its box overlaps added region 2 by 12% of the smaller box."
+    ]
+    assert added["cautions"] == [
+        "Region 2 (added) may be region 1 moved rather than something new: their boxes overlap by 12% of the "
+        "smaller box."
+    ]
+    assert small["cautions"][0] == (
+        "Region 3 may be noise or a fragment: it holds only 1,500 Gaussians (fewer than 2,000, under 50% of "
+        "region 1's 9,000)."
+    )
+    assert small["cautions"][1].startswith("Region 3 may be an edge effect") and "(-x side)" in small["cautions"][1]
+    assert len(small["cautions"]) == 2
+    assert s["cautions"][0].startswith("Only 55.0 % of the judged surface is unchanged (under 60%)")
+    assert s["cautions"][1].startswith("The newer fit error is 4.5 % (over 3%)")
+    assert len(s["cautions"]) == 2  # the older fit error (1 %) is under the threshold
+    text = history.format_summary(s)
+    assert history.CAUTION_HEADER in text
+    assert text.index(" 3 regions changed") < text.index(history.CAUTION_HEADER)
+    assert "\n    Region 2 (added) may be region 1 moved" in text
+
+
+def test_desk_numbers_fire_no_hint() -> None:
+    """The desk run's region boxes and filmed box, copied from its diff.json (2026-11-21; not
+    re-measured), trip no rule. Region 4, the likely false positive, is not caught by these
+    heuristics, and the text says a region can still be wrong."""
+    boxes = [
+        ([1.322, 0.942, 1.285], [2.316, 2.539, 2.712]),
+        ([1.474, -0.579, 2.626], [2.332, 1.045, 3.778]),
+        ([-0.87, -0.21, 2.165], [0.49, 0.973, 3.096]),  # region 4 (added), listed third in the report
+        ([-2.522, -0.709, 2.076], [-1.605, 0.696, 2.983]),
+    ]
+    pairs = zip(DESK["counts"]["regions"], boxes, strict=True)
+    regions = [{**r, "box_min": lo, "box_max": hi} for r, (lo, hi) in pairs]
+    filmed = {"box_min": [-3.049, -1.579, 0.934], "box_max": [3.237, 4.039, 5.362]}
+    counts = {**DESK["counts"], "regions": regions, **filmed}
+    s = history.change_summary({**DESK, "counts": counts})
+    assert s["filmed_box"] == {"min": [-3.049, -1.579, 0.934], "max": [3.237, 4.039, 5.362]}
+    assert s["regions"][3]["box_min"] == [-0.87, -0.21, 2.165]
+    assert s["cautions"] == [] and all(g["cautions"] == [] for g in s["regions"])
+    assert history.CAUTION_NONE in history.format_summary(s)
+    assert "false positive" in history.CAUTION_NONE
+
+
+def test_no_diff_and_custom_thresholds() -> None:
+    s = history.change_summary({**HINTED, "status": "no_diff", "reason": "weak"})
+    assert s["cautions"] == [] and s["regions"] == []
+    assert "Caution" not in history.format_summary(s)
+    quiet = history.CautionHints(
+        few_gaussians=0, small_share=0, overlap_share=1.01, edge_share=0, low_same_share=0, high_fit_error=1
+    )
+    plain = history.change_summary(HINTED)
+    again = history.attach_cautions(plain, quiet)
+    assert again["cautions"] == [] and all(g["cautions"] == [] for g in again["regions"])
+    assert plain["regions"][0]["cautions"]  # the input summary is untouched
+    with pytest.raises(AttributeError):
+        history.CAUTION_HINTS.few_gaussians = 1  # type: ignore[misc]
+
+
+def test_boxes_are_read_defensively() -> None:
+    report = {
+        "status": "diff",
+        "counts": {
+            "box_min": [0, 0],
+            "box_max": [1, 1, 1],
+            "regions": [
+                {"kind": "added", "gaussians": 5000, "box_min": [2, 0, 0], "box_max": [1, 1, 1]},  # min > max
+                {"kind": "removed", "gaussians": 5000, "box_min": [0, 0, "x"], "box_max": [1, 1, 1]},
+            ],
+        },
+    }
+    s = history.change_summary(report)
+    assert s["filmed_box"] is None
+    assert [(g["box_min"], g["box_max"]) for g in s["regions"]] == [(None, None), (None, None)]
+    assert all(g["cautions"] == [] for g in s["regions"])
+
+
+def _hi(lo: list[float], size: list[float]) -> list[float]:
+    return [a + b for a, b in zip(lo, size, strict=True)]
+
+
+corner = st.lists(st.floats(-100, 100, allow_nan=False), min_size=3, max_size=3)
+extent = st.lists(st.floats(0, 50, allow_nan=False), min_size=3, max_size=3)
+
+
+@given(corner, extent, corner, extent)
+def test_property_7_box_overlap_is_symmetric_and_bounded(a: list, sa: list, b: list, sb: list) -> None:
+    ab = history.box_overlap(a, _hi(a, sa), b, _hi(b, sb))
+    assert ab == history.box_overlap(b, _hi(b, sb), a, _hi(a, sa))
+    assert 0.0 <= ab <= 1.0
+    if all(x > 1e-3 for x in sa):
+        assert history.box_overlap(a, _hi(a, sa), a, _hi(a, sa)) == pytest.approx(1.0)
+
+
+hint_regions = st.lists(
+    st.builds(
+        lambda kind, n, lo, size: _region(kind, n, lo, _hi(lo, size)),
+        st.sampled_from(["removed", "added", "unfilmed"]),
+        st.integers(0, 20_000),
+        st.lists(st.floats(-5, 5, allow_nan=False), min_size=3, max_size=3),
+        st.lists(st.floats(0, 4, allow_nan=False), min_size=3, max_size=3),
+    ),
+    max_size=7,
+)
+_PAIR = re.compile(r"overlaps added region (\d+)|may be region (\d+) moved")
+
+
+@given(
+    hint_regions,
+    st.floats(0, 1, allow_nan=False) | st.none(),
+    st.floats(0, 0.1, allow_nan=False) | st.none(),
+    st.booleans(),
+)
+def test_property_7_cautions_are_deterministic_hints_about_real_regions(
+    regions: list[dict], same: float | None, fit: float | None, with_box: bool
+) -> None:
+    counts: dict = {"regions": regions, "same_share": same}
+    if with_box:
+        counts |= {"box_min": [-6, -6, -6], "box_max": [6, 6, 6]}
+    report = {"status": "diff", "counts": counts, "registration": {"rms_newer_share": fit}}
+    s = history.change_summary(report)
+    assert s == history.change_summary(report)  # deterministic
+    before = {**s, "regions": [dict(g) for g in s["regions"]]}
+    assert history.attach_cautions(s) == history.attach_cautions(s) == s
+    assert s == before  # attach_cautions changes nothing in place
+    numbers = {g["n"] for g in s["regions"]}
+    notes = list(s["cautions"]) + [c for g in s["regions"] for c in g["cautions"]]
+    for note in notes:
+        assert " may " in note  # worded as a hint, never as a finding
+        assert "measured" not in note
+        assert {int(m) for m in re.findall(r"[Rr]egion (\d+)", note)} <= numbers
+    for g in s["regions"]:
+        assert all(c.startswith(f"Region {g['n']} ") for c in g["cautions"])
+    pairs = {(g["n"], int(a or b)) for g in s["regions"] for c in g["cautions"] for a, b in _PAIR.findall(c)}
+    assert pairs == {(b, a) for a, b in pairs}  # an overlap hint on a names r exactly when r's names a

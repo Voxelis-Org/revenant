@@ -1,17 +1,4 @@
-"""The command line: `revenant commit <video> --name <commit> [--until cameras] [--local]`,
-`revenant diff <older> <newer>` and `revenant serve [--port 8780] [--max-jobs 5]`, plus the
-read-only history commands `revenant log [place]`, `revenant show <commit> | <older>..<newer>`
-and `revenant mcp` (spec place-history).
-
-Frames and cameras run on Modal by default (AGENTS.md rule 3: heavy work stays off the Mac);
-`--local` runs them here with the local ffmpeg and COLMAP. The diff (registration + change
-detection) always runs on Modal.
-
-Requirements 1.2-1.6, 1.8, 1.9. The name and the video path are checked before any folder
-is created. This is the one place in `pipeline/` that reaches into `infra/`: the Modal
-factory imports `infra.modal.client` lazily, and only `run_commit` calls the factory, after
-the Spend_Gate has passed. `serve` imports `api.server` lazily too (docs/api.md).
-"""
+"""Git-style commands, local CUDA projects, and the Modal backend."""
 
 from __future__ import annotations
 
@@ -21,11 +8,13 @@ import os
 import sys
 import time
 from collections.abc import Sequence
+from contextlib import nullcontext
 from pathlib import Path
 
-from pipeline.errors import UsageError
-from pipeline.fsutil import atomic_write_json, reset_dir, sha256_file
+from pipeline.errors import ToolFailure, UsageError
+from pipeline.fsutil import atomic_write_json, file_lock, reset_dir, sha256_file
 from pipeline.paths import COMMIT_NAME, NAME_JOIN, diff_dir, outputs_root, run_paths
+from pipeline.project import OUTPUTS_ENV, Project, find_project, init_project
 from pipeline.reports import read_report
 from pipeline.run import FolderState, RunRequest, folder_state, run_commit
 from pipeline.settings import PRIOR_MODES, Settings, TrainSettings
@@ -40,22 +29,32 @@ REMOTE_CAMERAS = True  # tests turn this off and use fakes locally
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="revenant", description="Revenant: git for places.")
     sub = parser.add_subparsers(dest="command", required=True, metavar="command")
+    init = sub.add_parser("init", help="initialize a local GPU project in this folder")
+    init.add_argument("directory", type=Path, nargs="?", default=Path("."), help="project folder (default: current)")
+    init.add_argument("--name", help="place name (default: derived from the folder name)")
+    doctor = sub.add_parser("doctor", help="check local tools and run a tiny CUDA training smoke test")
+    doctor.add_argument("--priors", choices=PRIOR_MODES, default="none", help="also check optional geometry setup")
     commit = sub.add_parser("commit", help="turn one video of a place into a commit")
     commit.add_argument("video", help="path to the video file")
     commit.add_argument("--name", required=True, help=f"the Commit_Name, matching {COMMIT_NAME.pattern}")
     commit.add_argument("--until", choices=["cameras"], help="stop after the cameras step (no training)")
-    commit.add_argument("--local", action="store_true", help="run frames and cameras on this machine, not Modal")
     commit.add_argument("--priors", choices=PRIOR_MODES, default="none", help="optional depth or wall-refined geometry")
-    diff = sub.add_parser("diff", help="what changed between two completed commits (runs on Modal)")
+    diff = sub.add_parser("diff", help="what changed between two completed commits")
     diff.add_argument("older", help="the older commit's name")
     diff.add_argument("newer", help="the newer commit's name")
     diff.add_argument("--redo-registration", action="store_true", help="solve the alignment again")
     diff.add_argument("--views", type=int, default=0, metavar="N", help="also render N check sheets (views/)")
-    serve = sub.add_parser("serve", help="serve the API on 127.0.0.1")
-    serve.add_argument("--port", type=_port, default=8780, help="port on 127.0.0.1 (default 8780)")
-    serve.add_argument(
-        "--max-jobs", type=_count, default=5, metavar="N", help="jobs this server accepts, follow-up diffs included"
-    )
+    serve = sub.add_parser("serve", help="serve the API and web app on 127.0.0.1")
+    gui = sub.add_parser("gui", help="serve the web app and open it in your browser")
+    for command in (serve, gui):
+        command.add_argument("--port", type=_port, default=8780, help="port on 127.0.0.1 (default 8780)")
+        command.add_argument(
+            "--max-jobs", type=_count, metavar="N", help="job limit including follow-up diffs (Modal default: 5)"
+        )
+    for command in (commit, diff, serve, gui):
+        command.add_argument(
+            "--local", action="store_true", help="use this machine for all steps (default in a project)"
+        )
     log = sub.add_parser("log", help="a place's history, newest first, like `git log` (reads only)")
     log.add_argument("place", nargs="?", help="the place (default: every place)")
     show = sub.add_parser("show", help="one commit, or what changed in <older>..<newer>, like `git show` (reads only)")
@@ -64,6 +63,10 @@ def build_parser() -> argparse.ArgumentParser:
     mcp.add_argument(
         "--outputs", type=Path, metavar="DIR", help="the outputs folder (default: $REVENANT_OUTPUTS or ./outputs)"
     )
+    fsck = sub.add_parser("fsck", help="check outputs/ for broken, stale or stray files, like `git fsck` (reads only)")
+    fsck.add_argument("--verify-hashes", action="store_true", help="hash every clean splat against its check report")
+    fsck.add_argument("--json", action="store_true", help="print the findings as JSON")
+    fsck.add_argument("--outputs", type=Path, metavar="DIR", help="the outputs folder (default: ./outputs)")
     return parser
 
 
@@ -123,19 +126,65 @@ def main(argv: Sequence[str] | None = None) -> int:
     except SystemExit as exc:  # usage line already printed to stderr (1.8)
         return exc.code if isinstance(exc.code, int) else EXIT_USAGE
 
+    try:
+        return _dispatch(args)
+    except (UsageError, OSError, ToolFailure) as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_USAGE
+
+
+def _dispatch(args: argparse.Namespace) -> int:
+    if args.command == "init":
+        return _init(args.directory, args.name)
+    if args.command == "doctor":
+        from infra.local import doctor
+
+        doctor(args.priors)
+        return 0
+    override = os.environ.get(OUTPUTS_ENV)
+    project = None if override or (args.command == "mcp" and args.outputs) else find_project(Path.cwd())
+    root = Path(override).resolve() if override else (project.outputs if project else outputs_root())
+    local = project is not None or getattr(args, "local", False)
     if args.command == "diff":
-        return _diff(args.older, args.newer, args.redo_registration, args.views)
-    if args.command == "serve":
-        from api.server import serve  # lazy: no `api` import for the other commands
+        return _diff(args.older, args.newer, args.redo_registration, args.views, root=root, local=local)
+    if args.command in ("serve", "gui"):
+        from api.server import serve
 
-        return serve(outputs_root(), args.port, args.max_jobs, os.environ)
+        max_jobs = args.max_jobs if local or args.max_jobs is not None else 5
+        if local or args.command == "gui":
+            return serve(root, args.port, max_jobs, os.environ, local=local, open_browser=args.command == "gui")
+        return serve(root, args.port, max_jobs, os.environ)
     if args.command in ("log", "show"):
-        return _history(args.command, args.place if args.command == "log" else args.target)
+        return _history(args.command, args.place if args.command == "log" else args.target, root)
     if args.command == "mcp":
-        from api.mcp import serve_stdio  # lazy, like serve: stdout carries only the protocol
+        from api.mcp import serve_stdio
 
-        root = args.outputs or (Path(os.environ["REVENANT_OUTPUTS"]) if os.environ.get("REVENANT_OUTPUTS") else None)
-        return serve_stdio(root or outputs_root())
+        return serve_stdio(args.outputs or root)
+    if args.command == "fsck":
+        from api.fsck import main as fsck  # lazy, like serve: reads only, exit 1 when it finds errors
+
+        return fsck(args.outputs or root, verify_hashes=args.verify_hashes, as_json=args.json)
+    return _commit(args, root, project, local=local)
+
+
+def _init(directory: Path, name: str | None) -> int:
+    from api import store
+    from api.common import Conflict, NotFound
+
+    project = init_project(directory, name)
+    try:
+        store.create_place(project.outputs, project.place)
+    except Conflict:
+        try:
+            store.read_place(project.outputs, project.place)
+        except NotFound as exc:
+            raise UsageError(exc.message) from exc
+    print(f"Revenant project {project.place!r} at {project.directory}")
+    print("Run `revenant doctor` to check the workstation, or `revenant gui` to open the project.")
+    return 0
+
+
+def _commit(args: argparse.Namespace, root: Path, project: Project | None, *, local: bool) -> int:
     if COMMIT_NAME.fullmatch(args.name) is None:
         print(f"--name must match {COMMIT_NAME.pattern}, got {args.name!r}", file=sys.stderr)
         return EXIT_USAGE
@@ -147,13 +196,38 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"cannot read video: {args.video}", file=sys.stderr)
         return EXIT_USAGE
 
-    if REMOTE_CAMERAS and not args.local:
-        code = _remote_cameras(video, args.name)
+    if REMOTE_CAMERAS and not local:
+        code = _remote_cameras(video, args.name, root)
         if code is not None:
             return code
-    req = RunRequest(video=video, video_arg=args.video, commit_name=args.name, until=args.until)
+    req = RunRequest(video=video, video_arg=args.video, commit_name=args.name, until=args.until, local=local)
     settings = Settings(train=TrainSettings(prior_mode=args.priors))
-    outcome = run_commit(req, outputs_root=outputs_root(), tools=real_tools(), settings=settings, env=os.environ)
+    tools = real_tools()
+    with _local_lock(root, local), _local_lock(root, local, f"commit-{args.name}"):
+        if project:
+            from api.common import UPLOADS_FOLDER
+
+            upload = root / UPLOADS_FOLDER / args.name
+            if upload.is_dir() and not (root / args.name / "report.json").is_file():
+                if video.resolve().parent != upload.resolve():
+                    raise UsageError(f"{args.name!r} is reserved for a video added through the web app")
+        if local and args.until is None:
+            from infra.local import check_cuda, geometry_weights, train
+
+            print(f"Local GPU: {check_cuda()}", flush=True)
+            if args.priors != "none":
+                geometry_weights()
+            tools.local_train = train
+        outcome = run_commit(req, outputs_root=root, tools=tools, settings=settings, env=os.environ)
+        if outcome.exit_code == 0 and project and args.until is None:
+            from api import store
+            from api.common import ApiError
+
+            try:
+                if store.place_of(root, args.name) is None:
+                    store.add_commit(root, project.place, args.name, completed=True)
+            except ApiError as exc:
+                raise UsageError(f"Commit finished, but could not add it to {project.place!r}: {exc.message}") from exc
     for line in outcome.stdout:
         print(line)
     for line in outcome.stderr:
@@ -161,13 +235,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     return outcome.exit_code
 
 
-def _history(command: str, target: str | None) -> int:
+def _local_lock(root: Path, local: bool, name: str = "work"):
+    return file_lock(root / "_locks" / name) if local and os.name == "posix" else nullcontext()
+
+
+def _history(command: str, target: str | None, root: Path) -> int:
     """`revenant log [place]` and `revenant show <commit> | <older>..<newer>`: read-only, no Modal,
     no spend (spec place-history, Requirement 3). Exit 0 shown, 1 not found, 2 bad name or range."""
-    from api import history, store  # lazy: `revenant commit` never imports `api`
+    from api import history, store
     from api.common import BadRequest, NotFound
 
-    root = outputs_root()
     color = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
     try:
         if command == "log":
@@ -195,9 +272,9 @@ def _history(command: str, target: str | None) -> int:
     return 0
 
 
-def _remote_cameras(video: Path, name: str) -> int | None:
+def _remote_cameras(video: Path, name: str, root: Path) -> int | None:
     """Frames and cameras on Modal unless the local Run_Folder already holds them. None to go on."""
-    paths = run_paths(outputs_root(), name)
+    paths = run_paths(root, name)
     sha = sha256_file(video)
     try:
         state = folder_state(paths, sha)
@@ -224,38 +301,48 @@ def _remote_cameras(video: Path, name: str) -> int | None:
     return None
 
 
-def _diff(older: str, newer: str, redo_registration: bool = False, views: int = 0) -> int:
+def _diff(older: str, newer: str, redo_registration: bool, views: int, *, root: Path, local: bool) -> int:
     for name in (older, newer):
         if COMMIT_NAME.fullmatch(name) is None:
             print(f"commit names must match {COMMIT_NAME.pattern}, got {name!r}", file=sys.stderr)
             return EXIT_USAGE
     try:
-        out_dir = diff_dir(outputs_root(), older, newer)
+        out_dir = diff_dir(root, older, newer)
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return EXIT_USAGE
+    with _local_lock(root, local):
+        return _compare(older, newer, redo_registration, views, root, out_dir, local=local)
+
+
+def _compare(
+    older: str, newer: str, redo_registration: bool, views: int, root: Path, out_dir: Path, *, local: bool
+) -> int:
     runs = {}
     for name in (older, newer):
-        report = read_report(run_paths(outputs_root(), name)) or {}
+        report = read_report(run_paths(root, name)) or {}
         if report.get("status") != "completed" or not report.get("run_id"):
             print(f"{name} is not a completed commit; run `revenant commit` for it first", file=sys.stderr)
             return EXIT_USAGE
         runs[name] = report["run_id"]
-    if not approved(os.environ):
+    if not local and not approved(os.environ):
         print(f"the diff runs on Modal: set {ENV_VAR}=1")
         return EXIT_READY
-    from infra.modal.client import remote_diff
+    older_root, newer_root = run_paths(root, older).root, run_paths(root, newer).root
+    if local:
+        from infra.local import local_diff as diff_backend
+    else:
+        from infra.modal.client import remote_diff as diff_backend
 
     out_dir.mkdir(parents=True, exist_ok=True)
     start = time.monotonic()
-    result = remote_diff(
-        run_paths(outputs_root(), older).root,
-        runs[older],
-        run_paths(outputs_root(), newer).root,
-        runs[newer],
-        out_dir,
-        redo_registration,
-    )
+    try:
+        result = diff_backend(older_root, runs[older], newer_root, runs[newer], out_dir, redo_registration)
+    except Exception as exc:
+        if not local:
+            raise
+        print(f"Local diff failed: {exc}", file=sys.stderr)
+        return 1
     reg, diff = result["registration"], result["diff"]
     placed = out_dir / "placed.json"
     summary = {
@@ -263,6 +350,7 @@ def _diff(older: str, newer: str, redo_registration: bool = False, views: int = 
         "newer": newer,
         "older_run": runs[older],
         "newer_run": runs[newer],
+        "backend": "local" if local else "modal",
         "status": "diff" if diff.get("ok") else "no_diff",
         "reason": None if diff.get("ok") else (diff.get("reason") or reg.get("reason")),
         "seconds": time.monotonic() - start,
@@ -277,10 +365,15 @@ def _diff(older: str, newer: str, redo_registration: bool = False, views: int = 
         print(f"report: {(out_dir / 'report.json').absolute()}")
         return 1
     if views > 0:
-        from infra.modal.client import remote_render_views
-
         try:
-            rendered = remote_render_views(older, runs[older], newer, out_dir, views)
+            if local:
+                from infra.local import local_render_views
+
+                rendered = local_render_views(older_root, out_dir, views)
+            else:
+                from infra.modal.client import remote_render_views
+
+                rendered = remote_render_views(older, runs[older], newer, out_dir, views)
         except Exception as exc:
             print(f"check sheets unavailable ({type(exc).__name__}); the 3D diff is ready", file=sys.stderr)
         else:

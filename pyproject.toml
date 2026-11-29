@@ -18,6 +18,21 @@ dependencies = [
 [project.scripts]
 revenant = "pipeline.cli:main"
 
+[project.optional-dependencies]
+local = [
+    "torch==2.6.0+cu124; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "gsplat==1.5.3; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "setuptools==80.9.0; sys_platform == 'linux' and platform_machine == 'x86_64'",
+]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu124", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'" }
+
+[[tool.uv.index]]
+name = "pytorch-cu124"
+url = "https://download.pytorch.org/whl/cu124"
+explicit = true
+
 [dependency-groups]
 dev = [
     "pytest>=8",
@@ -35,7 +50,7 @@ packages = ["pipeline", "infra", "api"]
 line-length = 120
 target-version = "py311"
 # Spec documents are not code: ruff 0.17 also formats Python blocks inside Markdown.
-extend-exclude = [".kiro/specs"]
+extend-exclude = [".kiro/specs", ".claude/worktrees"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP"]

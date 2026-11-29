@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -61,11 +62,20 @@ def _str(v: object) -> str | None:
     return v if isinstance(v, str) else None
 
 
-def _vector(v: object) -> list[float] | None:
+def _vector(v: object, digits: int = 2) -> list[float] | None:
     if not isinstance(v, list | tuple) or len(v) != 3:
         return None
     nums = [n for n in (_num(x) for x in v) if n is not None]
-    return [round(float(x), 2) for x in nums] if len(nums) == 3 else None
+    return [round(float(x), digits) for x in nums] if len(nums) == 3 else None
+
+
+def _box(lo: object, hi: object) -> tuple[list[float] | None, list[float] | None]:
+    """(box_min, box_max) rounded to 3 decimals, or (None, None) unless both are 3-vectors with
+    min <= max on every axis."""
+    a, b = _vector(lo, 3), _vector(hi, 3)
+    if a is None or b is None or any(x > y for x, y in zip(a, b, strict=True)):
+        return None, None
+    return a, b
 
 
 def _regions(raw: object) -> list[dict]:
@@ -76,16 +86,21 @@ def _regions(raw: object) -> list[dict]:
             continue
         found.append((i, r))
     found.sort(key=lambda item: (-(_count(item[1].get("gaussians")) or 0), item[0]))
-    return [
-        {
-            "n": n,
-            "kind": r["kind"],
-            "gaussians": _count(r.get("gaussians")),
-            "size": _vector(r.get("size")),
-            "centre": _vector(r.get("centre")),
-        }
-        for n, (_, r) in enumerate(found, 1)
-    ]
+    out = []
+    for n, (_, r) in enumerate(found, 1):
+        box_min, box_max = _box(r.get("box_min"), r.get("box_max"))
+        out.append(
+            {
+                "n": n,
+                "kind": r["kind"],
+                "gaussians": _count(r.get("gaussians")),
+                "size": _vector(r.get("size")),
+                "centre": _vector(r.get("centre")),
+                "box_min": box_min,
+                "box_max": box_max,
+            }
+        )
+    return out
 
 
 # --- Change_Summary ------------------------------------------------------------------------------
@@ -114,6 +129,7 @@ def change_summary(report: object) -> dict:
     status = _str(r.get("status"))
     shown = status == "diff"
     views = r.get("views")
+    box_min, box_max = _box(raw_counts.get("box_min"), raw_counts.get("box_max"))
     summary = {
         "older": _str(r.get("older")),
         "newer": _str(r.get("newer")),
@@ -122,12 +138,157 @@ def change_summary(report: object) -> dict:
         "counts": counts,
         "alignment": alignment,
         "regions": _regions(raw_counts.get("regions")) if shown else [],
+        "filmed_box": {"min": box_min, "max": box_max} if box_min is not None else None,
         "views": [v for v in views if isinstance(v, str)] if isinstance(views, list) else [],
         "seconds": _num(r.get("seconds")),
         "older_run": _str(r.get("older_run")),
     }
     summary["headline"] = headline(summary)
-    return summary
+    return attach_cautions(summary)
+
+
+# --- caution hints -------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class CautionHints:
+    """When `attach_cautions` adds a hint. Every value is a heuristic proposed on 2026-11-29 and
+    NOT measured against labelled changes: no run has checked how often a hinted region is really
+    wrong. They decide only whether a hint is printed, never what the diff found."""
+
+    few_gaussians: int = 2000  # 2x DiffSettings.min_cluster (1,000): such a region barely passed the cluster filter
+    small_share: float = 0.5  # fewer Gaussians than this share of the largest other region
+    overlap_share: float = 0.1  # an added and a removed box sharing this share of the smaller one's volume
+    edge_share: float = 0.05  # of the filmed box's longest side; about half of DiffSettings.box_pad (0.1)
+    low_same_share: float = 0.6  # steering/shift-handoff.md: unchanged share under 60 %
+    high_fit_error: float = 0.03  # steering/shift-handoff.md: fit error over 3 %
+
+
+CAUTION_HINTS = CautionHints()
+CAUTION_HEADER = "Caution hints (rules of thumb from the numbers above, not measured against labelled changes):"
+CAUTION_NONE = (
+    "Caution hints: none fired (rules of thumb only; a region can still be a false positive, check the sheets)."
+)
+_AXES = "xyz"
+
+
+def box_overlap(
+    a_min: Sequence[float], a_max: Sequence[float], b_min: Sequence[float], b_max: Sequence[float]
+) -> float:
+    """The volume two axis-aligned boxes share, as a share (0..1) of the smaller box's volume.
+    Symmetric in the two boxes; 0 when they are apart or either has no volume. Pure."""
+    inter = vol_a = vol_b = 1.0
+    for i in range(3):
+        inter *= max(0.0, min(a_max[i], b_max[i]) - max(a_min[i], b_min[i]))
+        vol_a *= max(0.0, a_max[i] - a_min[i])
+        vol_b *= max(0.0, b_max[i] - b_min[i])
+    smaller = min(vol_a, vol_b)
+    if not (smaller > 0 and math.isfinite(smaller) and math.isfinite(inter)):
+        return 0.0
+    return min(1.0, inter / smaller)
+
+
+def _edge_sides(g: dict, box: dict, share: float) -> list[str]:
+    """The faces of the filmed box ("-x", "+z", ...) that region `g`'s box comes within `share`
+    of the filmed box's longest side of, or crosses."""
+    lo, hi = box["min"], box["max"]
+    margin = share * max(b - a for a, b in zip(lo, hi, strict=True))
+    sides = []
+    for i, axis in enumerate(_AXES):
+        if g["box_min"][i] - lo[i] < margin:
+            sides.append(f"-{axis}")
+        if hi[i] - g["box_max"][i] < margin:
+            sides.append(f"+{axis}")
+    return sides
+
+
+def caution_notes(s: dict, hints: CautionHints = CAUTION_HINTS) -> tuple[list[str], dict[int, list[str]]]:
+    """(overall notes, {region n: notes}) for a Change_Summary, from its own numbers only. Each
+    note is a plain-language hint worded with "may": a reason to look twice, never a finding.
+    Empty unless the status is `diff`. Pure and deterministic."""
+    if s.get("status") != "diff":
+        return [], {}
+    regions = [g for g in s.get("regions") or [] if isinstance(g, dict) and isinstance(g.get("n"), int)]
+    per: dict[int, list[str]] = {g["n"]: [] for g in regions}
+
+    for g in regions:
+        n = g.get("gaussians")
+        if n is None:
+            continue
+        reasons = []
+        if n < hints.few_gaussians:
+            reasons.append(f"fewer than {hints.few_gaussians:,}")
+        others = [o for o in regions if o is not g and o.get("gaussians") is not None]
+        if others:
+            top = max(others, key=lambda o: (o["gaussians"], -o["n"]))
+            if n < hints.small_share * top["gaussians"]:
+                reasons.append(f"under {hints.small_share:.0%} of region {top['n']}'s {top['gaussians']:,}")
+        if reasons:
+            per[g["n"]].append(
+                f"Region {g['n']} may be noise or a fragment: it holds only {n:,} Gaussians ({', '.join(reasons)})."
+            )
+
+    boxed = [g for g in regions if g.get("box_min") is not None and g.get("box_max") is not None]
+    for a in (g for g in boxed if g["kind"] == "added"):
+        for r in (g for g in boxed if g["kind"] == "removed"):
+            share = box_overlap(a["box_min"], a["box_max"], r["box_min"], r["box_max"])
+            if share < hints.overlap_share:
+                continue
+            pct = f"{share:.0%} of the smaller box"
+            per[a["n"]].append(
+                f"Region {a['n']} (added) may be region {r['n']} moved rather than something new: "
+                f"their boxes overlap by {pct}."
+            )
+            per[r["n"]].append(
+                f"Region {r['n']} (removed) may have moved rather than gone: its box overlaps added "
+                f"region {a['n']} by {pct}."
+            )
+
+    box = s.get("filmed_box")
+    if isinstance(box, dict) and box.get("min") is not None and box.get("max") is not None:
+        for g in boxed:
+            sides = _edge_sides(g, box, hints.edge_share)
+            if sides:
+                per[g["n"]].append(
+                    f"Region {g['n']} may be an edge effect: its box reaches the outer {hints.edge_share:.0%} of "
+                    f"the filmed box ({', '.join(sides)} side), where few camera-solve points lie."
+                )
+
+    overall = []
+    same = _dict(s.get("counts")).get("same_share")
+    if same is not None and same < hints.low_same_share:
+        overall.append(
+            f"Only {100 * same:.1f} % of the judged surface is unchanged (under {hints.low_same_share:.0%}): "
+            "the two videos may not line up well, so every region may be less certain; a re-film may help."
+        )
+    alignment = _dict(s.get("alignment"))
+    for which in ("older", "newer"):
+        err = alignment.get(f"{which}_fit_error")
+        if err is not None and err > hints.high_fit_error:
+            overall.append(
+                f"The {which} fit error is {100 * err:.1f} % (over {hints.high_fit_error:.0%}): the alignment may "
+                "be slightly off, which can show up as an added region next to a removed one."
+            )
+    return overall, {n: notes for n, notes in per.items() if notes}
+
+
+def attach_cautions(s: dict, hints: CautionHints = CAUTION_HINTS) -> dict:
+    """A copy of the Change_Summary `s` with `cautions` (the overall notes) and, on each Region,
+    `cautions` (that Region's notes; [] when none). `s` itself is not changed. Pure."""
+    overall, per = caution_notes(s, hints)
+    out = dict(s)
+    out["regions"] = [{**g, "cautions": per.get(g.get("n"), [])} for g in s.get("regions") or []]
+    out["cautions"] = overall
+    return out
+
+
+def _caution_lines(s: dict) -> list[str]:
+    notes = list(s.get("cautions") or [])
+    for g in s.get("regions") or []:
+        notes += g.get("cautions") or []
+    if not notes:
+        return ["", CAUTION_NONE]
+    return ["", CAUTION_HEADER, *(f"    {note}" for note in notes)]
 
 
 def region_views(root: Path, summary: dict) -> dict[str, list[dict]]:
@@ -370,6 +531,7 @@ def format_summary(
         + ", "
         + p("dim", f"{_fmt(c['unfilmed'])} unfilmed")
     )
+    lines += _caution_lines(s)
     if views:
         lines += ["", f"Check sheets ({len(views)}):"] + [f"    {v}" for v in views]
     if web_url:

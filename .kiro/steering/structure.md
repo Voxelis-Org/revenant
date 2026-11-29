@@ -3,20 +3,24 @@
 ```
 pipeline/        CPU steps (ffmpeg + COLMAP + numpy); run on Modal by default
 infra/modal/     Modal apps for cameras, training, clean/check, diffs, and optional geometry priors
+infra/local.py   local CUDA backend using the same training, geometry priors and diff stages
+infra/reconstruction.py, infra/geometry.py  comparison file steps and depth/wall priors shared by local and Modal
+web/demo/3d/navigation.js  Orbit/Walk navigation shared by the live viewer and the redacted demo
 api/  web/       `revenant serve` (HTTP API + web app; docs/api.md, web.md); `log`, `show`, `mcp` (docs/mcp.md)
 tests/           pytest + Hypothesis; CPU only, no network, no Modal
 scripts/ powers/ developer scripts (check.sh: ruff + pytest); the Kiro power powers/revenant
 docs/            notes, decisions, devlog.md (one line per task)
 .kiro/           steering (this file; place-history auto, shift-handoff manual), specs, hooks, settings/mcp.json
 outputs/         local run results, git-ignored
+<project>/.revenant/  a local project (`revenant init`): project.json and outputs/, ignored by its own .gitignore
 ```
 
 ## pipeline/
 
 Modules: `probe frame_select colmap_run colmap_io solve_check scene priors walls splat_ply cleanup
 splat_check register place diff web_splat` and `paths settings errors fsutil reports spend_gate tools child
-run cli`. They import each other but never `infra/`, except `cli.py`: its Modal factory imports
-the `infra/modal` client lazily, after the Spend_Gate passes. No torch or gsplat at import time.
+project run cli`. Only `cli.py` imports `infra/`. It loads the local backend on demand and the
+Modal client after the Spend_Gate passes. No torch or gsplat at import time.
 
 ## infra/modal/ and api/
 

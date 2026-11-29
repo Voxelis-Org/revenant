@@ -20,7 +20,7 @@ from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 
 from pipeline.paths import cameras_job_id, run_paths, volume_run_dir
-from pipeline.reports import SHA256_HEX, read_report, read_step_report
+from pipeline.reports import SHA256_HEX, read_report
 from pipeline.tools import TrainCallResult
 
 
@@ -102,14 +102,6 @@ def _prepare_geometry(commit: str, run_id: str, mode: str, *, placed: bool = Fal
     warning = f" {report['warning']}" if report.get("warning") else ""
     print(f"geometry: requested {mode}, using {report['used']}.{warning}", flush=True)
     return report
-
-
-def _used_prior_mode(root: Path) -> str:
-    saved = read_step_report(run_paths(root.parent, root.name), "train") or {}
-    counts = saved.get("counts")
-    geometry = counts.get("geometry") if isinstance(counts, dict) else None
-    mode = geometry.get("used") if isinstance(geometry, dict) else None
-    return mode if mode in ("depth", "walls") else "none"
 
 
 class ModalChildRunner:
@@ -262,6 +254,7 @@ def remote_diff(
     import modal
 
     import infra.modal.app as modal_app
+    from infra.reconstruction import used_prior_mode
     from pipeline.fsutil import atomic_write_json
     from pipeline.paths import diff_job_id
     from pipeline.settings import Settings, settings_dict
@@ -271,7 +264,7 @@ def remote_diff(
     remote = volume_run_dir(newer, job)
     out_dir = Path(out_dir)
     defaults = settings_dict(Settings().train)
-    settings = {**defaults, **(train_settings or {}), "prior_mode": _used_prior_mode(Path(older_root))}
+    settings = {**defaults, **(train_settings or {}), "prior_mode": used_prior_mode(Path(older_root))}
     # The joint solve and the placed training are the slow parts; both are reused while the
     # commits' runs (and, for the training, its settings) stay the same.
     previous = out_dir / "registration.json"

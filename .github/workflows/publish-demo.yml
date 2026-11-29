@@ -28,7 +28,8 @@ jobs:
           mkdir -p "$demo/assets" "$demo/3d/assets"
           cp web/demo/index.html web/demo/demo.css "$demo/"
           cp web/demo/assets/desk-diff-redacted.jpg "$demo/assets/"
-          cp web/demo/3d/index.html web/demo/3d/viewer.css web/demo/3d/viewer.js "$demo/3d/"
+          cp web/demo/3d/index.html web/demo/3d/viewer.css web/demo/3d/viewer.js \
+            web/demo/3d/navigation.css web/demo/3d/navigation.js "$demo/3d/"
           cp web/demo/3d/assets/desk-diff-redacted.splat web/demo/3d/assets/desk-scene.json \
             web/demo/3d/assets/desk-regions.json "$demo/3d/assets/"
       - uses: actions/upload-pages-artifact@v4

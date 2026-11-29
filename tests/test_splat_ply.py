@@ -185,3 +185,30 @@ def test_a_refused_write_changes_nothing(case: tuple[GaussianArrays, str], exist
         else:
             assert names == ["out.ply"]
             assert path.read_bytes() == existing
+
+
+# --- end_header only as a line of its own ------------------------------------------------------
+
+
+@given(g=gaussian_sets(min_n=1, max_n=4), name=st.sampled_from(["end_header", "seen_end_header", "xend_header"]))
+def test_an_extra_named_like_end_header_round_trips(g: GaussianArrays, name: str) -> None:
+    # The writer accepts any printable one-word extra name; the reader took the first
+    # "end_header\n" anywhere in the header (here inside a property line) as its end.
+    g.extras = {name: np.arange(len(g.positions), dtype=np.float32)}
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "splat.ply"
+        write_splat(path, g)
+        assert_gaussians_equal(read_splat(path), g)
+
+
+def test_a_comment_mentioning_end_header_is_not_the_end(tmp_path: Path) -> None:
+    names = standard_names(0, False)
+    lines = ["ply", "format binary_little_endian 1.0", "comment written before end_header", "element vertex 2"]
+    lines += [f"property float {n}" for n in names] + ["end_header"]
+    head = ("\n".join(lines) + "\n").encode("ascii")
+    path = tmp_path / "commented.ply"
+    path.write_bytes(head + np.zeros((2, len(names)), dtype="<f4").tobytes())
+    header = parse_header(path)
+    assert header.body_offset == len(head)
+    assert header.elements == (("vertex", 2),)
+    assert read_layout(path).vertex_count == 2

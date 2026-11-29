@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
+import pytest
+from fakes import synthetic_model
 from hypothesis import given
 from hypothesis import strategies as st
 
-from pipeline.register import NEWER, OLDER, Sim3, pairs, solve_registration, umeyama
+from pipeline.colmap_io import write_model
+from pipeline.register import NEWER, OLDER, Sim3, _best_joint, pairs, solve_registration, umeyama
 from pipeline.settings import RegisterSettings
 
 
@@ -102,3 +107,56 @@ def test_registration_ignores_a_misplaced_run_of_images() -> None:
     assert sorted(out["newer_outliers"]) == sorted(list(newer_own)[10:18])
     got = Sim3.from_matrix(np.array(out["matrix"]))
     assert np.allclose(got.matrix(), newer_from_world.inverse().matrix(), atol=1e-6)
+
+
+def test_umeyama_refuses_points_on_one_line() -> None:
+    # Points on one line leave the turn about that line free: any rotation about it fits.
+    line = np.stack([np.linspace(0, 3, 10), np.zeros(10), np.zeros(10)], axis=1)
+    with pytest.raises(ValueError, match="one line"):
+        umeyama(line, line * 2.0 + 1.0)
+
+
+def test_registration_refuses_camera_paths_along_one_line() -> None:
+    # A straight walk: the joint -> own fits cannot tell the turn about the walking direction,
+    # so an arbitrary newer -> older similarity used to pass the gate with zero residuals.
+    rng = np.random.default_rng(5)
+    walk = np.stack([np.linspace(0, 3, 40), np.zeros(40), np.zeros(40)], axis=1)
+    older_own = {f"{i:06d}.jpg": p for i, p in enumerate(walk)}
+    newer_world = {f"{i:06d}.jpg": p for i, p in enumerate(walk[:30])}
+    newer_from_world = random_sim3(rng)
+    newer_own = {k: newer_from_world.apply(v[None])[0] for k, v in newer_world.items()}
+    joint = {f"{OLDER}/{k}": v for k, v in older_own.items()}
+    joint |= {f"{NEWER}/{k}": v for k, v in newer_world.items()}
+    out = solve_registration(joint, older_own, newer_own, RegisterSettings())
+    assert not out["ok"] and "one line" in out["reason"]
+
+
+def test_registration_survives_a_trimmed_subset_on_one_line() -> None:
+    # Most cameras on a line, every fourth one off it with a little solve noise: the best-half
+    # trimming rounds pick only cameras on the line, whose fit leaves the turn free. That subset
+    # must end the trimming, not decide the registration.
+    rng = np.random.default_rng(6)
+    n = 40
+    path = np.stack([np.linspace(0, 3, n), np.zeros(n), np.zeros(n)], axis=1)
+    off = np.arange(n) % 4 == 0
+    path[off] += np.array([0.0, 0.5, 0.3]) * rng.uniform(0.5, 1.0, size=(off.sum(), 1))
+    older_own = {f"{i:06d}.jpg": p for i, p in enumerate(path)}
+    newer_from_world = random_sim3(rng)
+    noisy = path + off[:, None] * rng.normal(size=(n, 3)) * 1e-4
+    newer_own = {f"{i:06d}.jpg": newer_from_world.apply(p[None])[0] for i, p in enumerate(noisy)}
+    joint = {f"{OLDER}/{k}": v for k, v in older_own.items()}
+    joint |= {f"{NEWER}/{k}": v for k, v in older_own.items()}
+    out = solve_registration(joint, older_own, newer_own, RegisterSettings())
+    assert out["ok"], out["reason"]
+    got = Sim3.from_matrix(np.array(out["matrix"]))
+    assert np.allclose(got.matrix(), newer_from_world.inverse().matrix(), atol=1e-2)
+
+
+def test_best_joint_skips_an_unreadable_model(tmp_path: Path) -> None:
+    # model_counts counts an unreadable model folder as empty; picking the best joint model
+    # must skip it too instead of failing the whole registration.
+    names = [f"{OLDER}/{i:06d}.jpg" for i in range(3)] + [f"{NEWER}/{i:06d}.jpg" for i in range(4)]
+    write_model(tmp_path / "0", synthetic_model(names, 160, 120, n_points=12))
+    (tmp_path / "1").mkdir()
+    (tmp_path / "1" / "cameras.bin").write_bytes(b"\x00" * 8)  # a mapper that stopped mid-write
+    assert _best_joint(tmp_path) == (0, 3)

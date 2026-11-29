@@ -76,6 +76,13 @@ def test_local_references_are_relative_and_exist(page: Refs) -> None:
         assert (PAGE / ref).resolve().is_file(), ref
 
 
+def test_pages_workflow_includes_the_shared_navigation() -> None:
+    workflow = (REPO / ".github" / "workflows" / "publish-demo.yml").read_text()
+    for name in ("navigation.js", "navigation.css"):
+        assert (PAGE / name).is_file()
+        assert f"web/demo/3d/{name}" in workflow
+
+
 def test_viewer_loads_only_relative_assets_that_exist() -> None:
     js = (PAGE / "viewer.js").read_text()
     assert 'const ASSETS = "./assets/";' in js

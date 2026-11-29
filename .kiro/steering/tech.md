@@ -7,9 +7,9 @@
 - **COLMAP 4.2.1, CPU only** for cameras: `feature_extractor`, `sequential_matcher`,
   `view_graph_calibrator`, `global_mapper` (fall back to `mapper` if it gives up),
   `image_undistorter`. The same version runs on this Mac (Homebrew) and in Modal.
-- **gsplat 1.5.3** (Apache-2.0) on a **Modal GPU** for training. Modal app `revenant-recon`.
-  torch 2.6.0 + CUDA 12.4. Build gsplat's CUDA kernels at image build time, hash-checked,
-  so no job JIT-compiles.
+- **gsplat 1.5.3** (Apache-2.0) with torch 2.6.0 + CUDA 12.4. The Modal app `revenant-recon`
+  builds and hash-checks kernels in its image. Local GPU mode compiles on first use
+  (`revenant doctor`). See `docs/local.md`.
 - **numpy** for CPU geometry, with scipy for neighbourhood queries and optional wall refinement.
 - **pytest + Hypothesis** for tests; **ruff** for lint and format.
 
@@ -23,7 +23,7 @@
 4. solve_check: drop images not tied to the main group (pairs sharing < 30 points). Report
    limited upward coverage after undistortion when the poses agree on the estimated up axis.
 5. train (**GPU**): gsplat, SfM init, 0.8 L1 + 0.2 (1 − SSIM), writes a standard 3DGS PLY. Optional
-   depth on Modal GPU and wall refinement on CPU provide extra seeds and depth supervision.
+   depth on GPU and wall refinement on CPU provide extra seeds and depth supervision.
 6. cleanup: drop non-finite, faint (opacity < 0.005, with a surface guard) and isolated splats,
    then those whose centres land inside fewer than two training frames. Refuse to remove more than 70 %.
 7. check: validate the cleaned PLY and record its hash and Gaussian count in the commit report.
