@@ -102,8 +102,11 @@ def test_stage_demo_copies_only_the_reviewed_files(tmp_path: Path) -> None:
         "3d/viewer.css",
         "3d/viewer.js",
         "_headers",
+        "apple-touch-icon.png",
         "assets/desk-diff-redacted.jpg",
         "demo.css",
+        "favicon.ico",
+        "favicon.svg",
         "index.html",
     ]
     (tmp_path / "busy").mkdir()

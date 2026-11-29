@@ -145,8 +145,12 @@ def test_demo_and_its_local_resources_are_served(app) -> None:
     page = Page()
     page.feed(body.decode("utf-8"))
     assert [script.get("src") for script in page.scripts] == []  # a static page; the 3D view is its own page
-    assert {link.get("href") for link in page.links} == {"./demo.css"}
-    assert get(app, "/demo/demo.css")[0] == 200
+    hrefs = {link.get("href") for link in page.links}
+    assert hrefs == {"./demo.css", "./favicon.ico", "./favicon.svg", "./apple-touch-icon.png"}
+    for href in hrefs:
+        assert get(app, "/demo/" + href.removeprefix("./"))[0] == 200, href
+    status, headers, _ = get(app, "/demo/favicon.svg")
+    assert headers["Content-Type"].startswith("image/svg+xml")
     assert get(app, "/demo/wipe.js")[0] == 200  # still used by the review page
     status, headers, body = get(app, "/demo/assets/desk-diff-redacted.jpg")
     assert status == 200 and headers["Content-Type"] == "image/jpeg"
@@ -155,15 +159,35 @@ def test_demo_and_its_local_resources_are_served(app) -> None:
         render.verify()
 
 
-def test_demo_ships_only_owner_reviewed_media() -> None:
-    """Unreviewed renders and splats of the desk (before redaction) must not be published."""
+def test_demo_ships_only_reviewed_media() -> None:
+    """Unreviewed renders and splats of the desk must not be published; the logo is the only other image."""
     demo = WEB / "demo"
     media = sorted(
         p.relative_to(demo).as_posix()
         for p in demo.rglob("*")
         if p.suffix.lower() in {".webp", ".png", ".jpg", ".jpeg", ".splat", ".ply", ".mp4"}
     )
-    assert media == ["3d/assets/desk-diff-redacted.splat", "assets/desk-diff-redacted.jpg"]
+    assert media == ["3d/assets/desk-diff-redacted.splat", "apple-touch-icon.png", "assets/desk-diff-redacted.jpg"]
+
+
+def test_logo_and_favicons_on_every_page() -> None:
+    """One logo (docs/assets/brand), the same favicon links on the demo, 3D, review and app pages."""
+    brand = WEB.parent / "docs" / "assets" / "brand"
+    assert (WEB / "demo" / "favicon.svg").read_bytes() == (brand / "revenant-mark.svg").read_bytes()
+    for name in ("favicon.ico", "apple-touch-icon.png"):
+        assert (WEB / "demo" / name).stat().st_size > 0
+    pages = {
+        WEB / "demo" / "index.html": "./",
+        WEB / "demo" / "3d" / "index.html": "../",
+        WEB / "review" / "index.html": "/demo/",
+        WEB / "index.html": "/demo/",
+    }
+    for page, prefix in pages.items():
+        html = page.read_text()
+        assert f'<link rel="icon" href="{prefix}favicon.svg" type="image/svg+xml">' in html, page
+        assert f'<link rel="icon" href="{prefix}favicon.ico" sizes="32x32">' in html, page
+        assert f'<link rel="apple-touch-icon" href="{prefix}apple-touch-icon.png">' in html, page
+        assert f'<img class="mark" src="{prefix}favicon.svg" alt="" aria-hidden="true"' in html, page
 
 
 def test_import_map_pins_exact_versions(page: Page) -> None:

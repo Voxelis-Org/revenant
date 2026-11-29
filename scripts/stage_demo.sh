@@ -12,7 +12,8 @@ if [[ -e "$out" ]] && [[ -n "$(ls -A "$out")" ]]; then
 fi
 mkdir -p "$out/assets" "$out/3d/assets"
 cd "$repo"
-cp web/demo/index.html web/demo/demo.css "$out/"
+cp web/demo/index.html web/demo/demo.css web/demo/favicon.svg web/demo/favicon.ico \
+  web/demo/apple-touch-icon.png "$out/"
 cp web/demo/assets/desk-diff-redacted.jpg "$out/assets/"
 cp web/demo/3d/index.html web/demo/3d/viewer.css web/demo/3d/viewer.js \
   web/demo/3d/navigation.css web/demo/3d/navigation.js "$out/3d/"
