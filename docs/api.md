@@ -61,7 +61,8 @@ adopted into a place.
 
 Upload rules (PUT commit): place exists (404), commit name valid and free of `__` (400; diff
 folders join two names with `__`, so `a__b` + `c` and `a` + `b__c` would share one), name unused: no
-`outputs/<commit>/` folder and not in any place (409), spend approved and job limit not reached
+`outputs/<commit>/` folder and not in any place (409), a supported geometry mode (400 for an invalid
+or repeated `priors` value), spend approved and job limit not reached
 (403 / 429), `Content-Length` present (400) and at most 2 GiB (413), all checked before the body
 is read. The body is streamed to `_uploads/<commit>/video<ext>` (extension from
 `Content-Type`: video/mp4 .mp4, video/quicktime .mov, video/x-m4v .m4v, video/webm .webm,
@@ -72,6 +73,24 @@ is refused at that point (the limit reached by another upload meanwhile), the vi
 manifest entry are removed again. Two uploads of one name at once: the second gets 409.
 A refused upload's body is never read, so a browser may see the connection close instead of the
 JSON answer: clients check `/health` (`spend_approved`, `jobs_left`) before sending a video.
+
+### Upload a capture with wall refinement
+
+With the server started with spend approved and a place named `workshop` already created, send
+the video as the request body. The example disables the automatic follow-up diff.
+
+```sh
+curl --fail-with-body -X PUT \
+  -H 'X-Revenant: 1' -H 'Content-Type: video/mp4' \
+  --data-binary @after.mp4 \
+  'http://127.0.0.1:8780/api/v1/places/workshop/commits/shift-after?priors=walls&diff=0'
+```
+
+The `202` response includes a job ID. Poll `/api/v1/jobs/<job_id>` until it finishes, then read
+`/api/v1/commits/shift-after`. Its `geometry` field is the training report's `counts.geometry`.
+Look at `requested`, `used`, and `warning` for the selected mode and any fallback. The report also
+records `prior_frames`, `seeds`, `supervised_steps`, and available `depth` and `walls` results.
+Commit reports created before geometry reporting return `geometry: null`. [Geometry priors](reconstruction-notes.md#optional-geometry-priors)
 
 ## Shapes
 

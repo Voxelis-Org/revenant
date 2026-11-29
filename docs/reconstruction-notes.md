@@ -1,43 +1,46 @@
-# Reconstruction notes: settings and failure cases to design for
+# Reconstruction notes
 
-Input for the pipeline spec. These come from an earlier, separate attempt at the same
-problem. **None of the numbers below were measured in this repo**; treat them as starting
-values to confirm on our own runs, and say "reported by earlier work" if you quote them.
+This guide describes the current pipeline and preserves observations from the earlier work
+that informed it. `pipeline/settings.py` is the source for defaults. The development log names
+the runs used for measured results. [Settings](../pipeline/settings.py) · [Development log](devlog.md)
 
 ## Versions that worked together
 
 | Part | Version | Note |
 |---|---|---|
-| COLMAP | 4.2.1, CPU build (GUI, OpenGL, ONNX, CGAL off) | 3.9.1's incremental mapper timed out on a drone clip; 4.2.1's global mapper did not |
+| COLMAP | 4.2.1, CPU build | Pinned in the Modal cameras image |
 | gsplat | 1.5.3, built from the hash-checked PyPI sdist | the prebuilt wheel compiles CUDA at first import |
 | torch | 2.6.0 + cu124 on `nvidia/cuda:12.4.1-devel` | CUDA archs 8.0, 8.6, 8.9, 9.0 |
-| numpy / Pillow / scipy | 2.2.6 / 12.x / 1.15.3 | |
+| numpy / Pillow / scipy | 2.2.6 / 12.3.0 / 1.15.3 | CPU processing and checks |
 
 Modal's added Python is built with clang; set `CC=gcc CXX=g++` (and `LDSHARED`) for CUDA
 extension builds, and install `wheel` explicitly for `--no-build-isolation` builds.
 
+The default `revenant commit` runs frame selection, camera solving, training, cleanup, and
+validation on Modal. The local CLI checks the spend gate before cloud work and downloads the
+scene, reports, and splats to `outputs/<commit>/`. `--until cameras` stops after the scene is
+ready. Run the same video and name again to reuse that scene and continue to training.
+`--local` switches frames and cameras to a host with FFmpeg, FFprobe, and COLMAP 4.2.1.
+
 ## Frames
 
-- Cap the frame budget: 120 (fast), 150 (default), 200 (quality); long edge 1600 px; at most
-  4 frames per second of video; clips up to 60 s.
-- Score at 320 px wide. Trim still stretches of 2 s or more at both ends (mean change
-  under 1.0 on 0-255). Drop frames under 0.6x the median sharpness of their 1 s neighbourhood.
-- Pick by equal amounts of image change, the sharpest frame of each stretch, so pans get
-  more frames than pauses.
-- Mask pixels whose variation stays under 0.2x the median while the scene moves, only if
-  connected to the frame border and covering 0.2 % to 25 % of the frame (drone nose,
-  propeller, overlays). COLMAP masks are black = ignore, named `<image>.png`.
+- The CLI uses a cap of 150 selected frames, at most four selection windows per second, a
+  saved long edge of 1600 px, and clips up to 60 s.
+- Score each upright greyscale frame at 320 px using Laplacian variance. Pick the sharpest
+  frame in each window, with ties going to the earlier frame. The second decode saves the picks.
 - Match on histogram-equalised grey copies; train on the original colours.
+
+Earlier experiments used motion-based spacing, still-end trimming, and masks for camera-fixed
+overlays. The current frame picker uses fixed windows. [Frame selection](../pipeline/frame_select.py)
 
 ## Cameras (COLMAP)
 
-- `feature_extractor` with one shared camera (`ImageReader.single_camera 1`), model OPENCV
-  (OPENCV_FISHEYE for fisheye), `FeatureExtraction.use_gpu 0` (4.x option names).
-- `sequential_matcher`, overlap 15 (25 for quality). Exhaustive matching of 200 frames did
-  not finish in 20 min on 8 CPUs.
+- `feature_extractor` uses one shared `OPENCV` camera and CPU SIFT.
+- `sequential_matcher` uses overlap 15. Earlier work reported exhaustive matching of 200 frames
+  exceeded 20 minutes on eight CPUs.
 - `view_graph_calibrator` before `global_mapper`: without EXIF focal priors the global mapper
   stops with "empty pose graph". If it fails for a reason other than a timeout, retry with
-  the incremental `mapper`.
+  the incremental `mapper`. A global solve that fails the solve check also triggers a retry.
 - COLMAP can split a capture into several models: keep the one with the most images.
 - Fail with capture advice when fewer than 20 frames, or under 50 %, are placed.
 - `image_undistorter --output_type COLMAP` writes `sparse/*.bin`; move them to `sparse/0/`.
@@ -51,9 +54,9 @@ extension builds, and install `wheel` explicitly for `--no-build-isolation` buil
 
 The global mapper places stretches that share almost no points with the rest (fast turns
 between them). Trained together, the splat gets a second, floating copy of what that stretch
-filmed. Fix: tie images sharing at least 30 points, keep the largest group plus side groups
-that share at least 20 % of their points with it, delete the rest from `images.bin`, the
-tracks in `points3D.bin`, and the image and mask files. COLMAP results differ run to run.
+filmed. Revenant connects images sharing at least 30 points, keeps the largest connected group,
+and filters the model and point tracks before undistortion. The group must hold at least 20
+images and half the selected frames. COLMAP results can differ between runs.
 
 ## Scene scale and strays
 
@@ -63,14 +66,14 @@ densification thresholds.
 
 ## Training (gsplat)
 
-- SfM point init, L1 + 0.2 SSIM, Adam, position LR 1.6e-4 x extent decaying to 1 %, SH degree
-  up by one every 1000 steps to 3. Densify from step 500 to min(15k, 90 % of the run), every 100.
-- gsplat 1.5.3's `DefaultStrategy` never runs its opacity reset (`step % n == 0 & step > 0`
-  is a chained comparison that is always false): apply the reset yourself every 3000 steps,
-  or use the MCMC strategy with a fixed splat budget (1M up to 15k steps).
-- Per-image exposure correction (3x4 colour transform, LR 1e-3) helps phone auto-exposure;
-  save the splat with uncorrected colours.
-- Stop and save before the function timeout; a 30k run once hit the limit and saved nothing.
+- The default trainer starts from Structure from Motion (SfM) points and uses gsplat's MCMC
+  strategy with up to 1 million Gaussians and 15,000 steps. RGB supervision combines `0.8 × L1`
+  and `0.2 × (1 − SSIM)`. Adam updates the parameters and the position learning rate decays
+  to 1% of its initial value.
+- The alternate `DefaultStrategy` path applies its own opacity resets due to an upstream
+  gsplat 1.5.3 bug. The options are in `TrainSettings`.
+- The trainer writes its result when the step count or its time budget is reached. The
+  report includes the stop reason and the number of completed steps.
 - Drop non-finite Gaussians when writing; normalise quaternions.
 
 ## Optional geometry priors
@@ -102,6 +105,11 @@ and geometry provenance for comparisons. The latest Voxelis wall changes use fac
 and limit the warp to the score windows. Revenant likewise works on patches and bounds the sampled
 pixels and source views. [Voxelis depth priors](https://github.com/Voxelis-Org/Voxelis-Kiroween/commit/f8872f1c669e5c222d4b34e2864535a5b82b9e56) · [Voxelis walls branch](https://github.com/Voxelis-Org/Voxelis-Kiroween/commit/fd1cd07064c93b6466d792dc940297dee3ce21f2)
 
+The paid November 29 smoke run `walls-validation/20261129-140926-a0fa11` fitted all 133 frames
+from the saved desk solve. It accepted 91 planar patches across 53 frames and used depth in 68 of
+80 training steps. This exercised the training integration on one existing solve.
+[Run evidence](kiroween-submission.md#desk-run-results) · [Development log](devlog.md)
+
 ## Other Voxelis improvements reviewed
 
 | Voxelis change | What it would change in Revenant |
@@ -109,7 +117,7 @@ pixels and source views. [Voxelis depth priors](https://github.com/Voxelis-Org/V
 | Shared `RADIAL` camera model and deadline-aware COLMAP | Useful candidates for a paired solve benchmark. Changing the lens model can move the camera solution and affect comparison quality. |
 | Fused SSIM and capped training resolution | Candidate speed and memory improvements for full training jobs. They require timing the build and training and checking the rendered geometry using the same footage. |
 | Skip the faint-opacity cutoff | Voxelis documented a faint white wall lost in run `20261125-182019-fb2b4a`. Revenant has a cell-based opacity guard and needs its own test before changing the cut. |
-| SOG compression and a recorded-camera tour | Relevant to larger web previews and rechecking evidence from known camera angles. The current public demo uses its reviewed `.splat` export. |
+| SOG compression and a recorded-camera tour | Relevant to larger web previews and rechecking evidence from known camera angles. The bundled demo uses its reviewed `.splat` export. |
 
 Sources are the Voxelis camera model, lens settings, cleanup fix and viewer branches. [Camera solve](https://github.com/Voxelis-Org/Voxelis-Kiroween/commit/23b6e13c942fefbfa009be8f799a4bfcd3ce3d0f) · [Training configuration](https://github.com/Voxelis-Org/Voxelis-Kiroween/blob/64b097070e705437599b8c6ca01462c8eba90882/config.toml) · [Faint wall fix](https://github.com/Voxelis-Org/Voxelis-Kiroween/commit/5303849f56ffd83ce57c53e600b14e48a03b78f8) · [Camera tour](https://github.com/Voxelis-Org/Voxelis-Kiroween/commit/6281296e446092b698bfcf91ac314d112d402ae8)
 
@@ -135,7 +143,10 @@ unfilmed areas.
 Voxelis-Kiroween's two-camera cleanup and upward capture feedback inspired these additions.
 Revenant implements them through its existing cameras and reports. [Two-camera cleanup](https://github.com/Voxelis-Org/Voxelis-Kiroween/commit/abc65cbdaca87814e0389475fca508ed62c80bc4) · [Upward capture feedback](https://github.com/Voxelis-Org/Voxelis-Kiroween/commit/a757d8990b0009e0bd236b91216a9bbdeb5321e5)
 
-## Later: registration and diff
+## Observations that informed registration and diff
+
+The settings below describe earlier experiments. See the current thresholds and comparison
+steps in the [registration and diff guide](registration-and-diff.md).
 
 - Register a new commit by one joint COLMAP run (base images + new frames, one camera per
   folder), then a similarity onto the base: RANSAC over three-camera Umeyama fits, inliers

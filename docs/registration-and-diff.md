@@ -1,13 +1,24 @@
 # Registration and diff (build order steps 2 and 3)
 
-`revenant diff <older> <newer>` runs on Modal and writes `outputs/_diffs/<older>__<newer>/`:
-`registration.json`, `placed.json`, `diff.json`, `report.json`, and when the commits line up
-`diff.ply`, `newer_aligned.ply` and `older_shown.ply`, all in the older commit's frame.
-`scripts/view.py` shows it at `/d/<older>__<newer>` with Diff / Older / Newer tabs
-(W A S D to move, Q / E down and up, Shift faster).
+With two completed commits, run the comparison and request matched-camera check sheets.
 
-The method is the earlier work's (omnisplat `visit_register.py` and `view_changes.py`,
-2026-11-18), which found test2's three removed objects with no floaters around them.
+```sh
+REVENANT_APPROVED_SPEND=1 uv run revenant diff shift-before shift-after --views 3
+```
+
+The job runs on Modal and writes `registration.json`, `diff.json`, and `report.json` under
+`outputs/_diffs/<older>__<newer>/`. A successful comparison adds `placed.json`, `diff.ply`,
+`newer_aligned.ply`, and `older_shown.ply` in the older commit's coordinate frame. `--views N`
+requests PNG check sheets in `views/` after the comparison succeeds. The report lists the sheets
+made available by the current run.
+
+Open `/d/<older>/<newer>` in the local app to switch between **Diff**, **Older**, and **Newer**.
+Choose **Review and export evidence** when sheets are available. `revenant show <older>..<newer>`
+reads the summary and region list from disk. The legacy `scripts/view.py` uses
+`/d/<older>__<newer>`. [Web app](web.md) · [History and MCP](mcp.md)
+
+The joint solve and rendered-depth comparison build on methods from `omnisplat`
+(`visit_register.py` and `view_changes.py`, November 18, 2026). [Reconstruction notes](reconstruction-notes.md)
 
 ## Registration (`pipeline/register.py`, Modal `register_step`)
 
@@ -28,9 +39,13 @@ The method is the earlier work's (omnisplat `visit_register.py` and `view_change
 The newer commit is trained again in the older frame, on the joint solve's poses: its images
 are cut out of the joint model, checked (largest group tied by 30 shared points), undistorted
 from the colour frames and moved with the joint -> older similarity (Modal `train_placed` on
-an H100, then the usual cleanup in `clean_placed`). Its own solve's misplaced cameras never
-reach this splat. The joint solve and this training are reused while both commits' run ids
-(and the train settings) stay the same; `--redo-registration` redoes both.
+an H100, then the usual cleanup in `clean_placed`). The train step uses the geometry mode recorded
+as `used` by the older commit. For example, if an older commit requested walls and fell back to
+depth, the aligned comparison uses depth. If the newer placement cannot use the matching mode,
+the comparison reports `no_diff` and keeps both standalone commits. [Geometry priors](reconstruction-notes.md#optional-geometry-priors)
+
+The joint solve is reused for the same pair of commit runs. Its trained splat is reused while the
+placement and train settings match. `--redo-registration` recomputes both.
 
 ## Diff (`pipeline/diff.py`, Modal `diff_step` on an A10)
 
@@ -38,9 +53,9 @@ reach this splat. The joint solve and this training are reused while both commit
    filmed box, radius from 1.5 % to 0.1 % of the box; kept only when it lowers the distance.
 2. Every Gaussian is projected into up to 150 views per commit, against gsplat depth renders
    at 640 px (pixels covered under 60 % give no evidence).
-   - **Real**: within 2 % depth of its own render in 2 of its own views; else a floater.
-   - **Gone**: the other commit's floater-free render lies 3 % beyond it in 3 views and 70 %
-     of the views that judged it (views where it was hidden do not judge).
+   - **On the surface**: within 2 % depth of its own render in at least 2 of its own views.
+   - **Gone**: the other commit's floater-free render lies over 5 % beyond it in at least 3 views
+     and 70 % of the views that judged it. Views where it was hidden give no evidence.
    - **Unfilmed**: fewer than 2 views of the other commit judged it.
 3. Gone Gaussians are grouped (400 cells along the box, joined within 2 cells); a group needs
    1,000 of them, then its loosely gone neighbours join so the whole object is marked; slivers
@@ -50,10 +65,13 @@ reach this splat. The joint solve and this training are reused while both commit
 5. Shown: the newer commit as filmed; **added** parts tinted green (70 %); **removed** parts of
    the older commit solid red (70 % tint, opacity raised as if drawn twice); **unfilmed** older
    parts grey.
-6. **No diff** when under 50 % of the older surface the newer video judged looks the same.
+6. **No diff** when under 50 % of the judged older surface looks the same. The CLI writes the
+   reason to `report.json` and exits 1. The local app keeps the two captures accessible.
 
 ## Measured on test2
 
-See `docs/devlog.md` for the runs. The 2026-11-20 method (CPU z-buffer of centres, distance
-and colour votes, pale ghosts) gave 5,739 added, 27,321 removed and 79,963 unfilmed splats
-with streaky splats around them; it was replaced on 2026-11-21.
+The November 21 Modal comparison of `test2-a` and `test2-b` kept 114 newer camera frames in the
+joint placement. It flagged three removed regions and one likely false addition, marked 5,835
+older splats unfilmed, and missed the jar lid change. The checked-in demo comes from that run after
+owner redaction. The November 29 wall-refinement smoke run reused the desk camera solve and
+verified depth-supervised training. [Run IDs and results](kiroween-submission.md#desk-run-results)

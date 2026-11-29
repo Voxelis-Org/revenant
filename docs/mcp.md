@@ -3,8 +3,10 @@
 Spec: `.kiro/specs/place-history/` (requirements, design, tasks). Code: `api/history.py`,
 `api/mcp.py`, the `log`, `show` and `mcp` commands in `pipeline/cli.py`.
 
-Everything here only reads `outputs/`. It never reconstructs, uploads, starts a job or spends
-money, and it never imports `infra/` or `modal`.
+These commands read existing run reports in `outputs/` and are free to use. To try them, make
+two commits and a diff with `--views 3`, then adopt the commits into a place in the local web app.
+The sample output below comes from the full desk run. Its reports and source check sheets are
+local artifacts. [Compare your own captures](../README.md#compare-your-own-captures)
 
 ## `git log` and `git show` for a room
 
@@ -48,11 +50,12 @@ reconstruction's own units. Exit codes: 0 shown, 1 not found, 2 bad name or rang
 line; protocol versions 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05). It is standard library
 plus Pillow, which the project already uses.
 
-**In Kiro** nothing needs setting up: `.kiro/settings/mcp.json` starts it as the `revenant`
-server with every tool auto-approved (all are read-only). Run `uv sync` once first. If your Kiro
+**In Kiro**, run `uv sync --locked --python 3.11` in the checkout and open the workspace.
+`.kiro/settings/mcp.json` starts the `revenant` server and auto-approves its read-only tools. If Kiro
 starts MCP servers outside the workspace folder, add `"--directory", "/path/to/revenant"` after
 `"run"` in that file. Another MCP client: command `uv`, args `run --quiet --directory <repo>
-revenant mcp`; `--outputs DIR` (or `REVENANT_OUTPUTS`) points it at another outputs folder.
+revenant mcp`; `--outputs DIR` takes precedence over `REVENANT_OUTPUTS` for choosing an outputs
+folder in the MCP server. Run `log` and `show` from the checkout associated with the outputs.
 
 | Tool | What the Agent gets |
 |---|---|

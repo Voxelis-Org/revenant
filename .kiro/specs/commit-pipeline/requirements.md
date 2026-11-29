@@ -6,9 +6,10 @@ The commit pipeline turns one phone video of a place into one commit: a trained,
 Gaussian splat `.ply`. It is step 1 of Revenant's build order. Registration of a second
 commit, the diff, the API and the web app are out of scope.
 
-The pipeline has five steps. Steps 1 and 2 run on the CPU on the owner's Mac. Step 3 runs on
-a Modal GPU, and only when the owner has approved the spend. Steps 4 and 5 run on the Mac
-after the trained splat is downloaded, sized for the owner's M1 with 8 GB of RAM.
+The pipeline records five steps. The default CLI runs them on Modal after spend approval.
+Frames, cameras, clean and check use CPU functions, and training uses a GPU function. The
+`--local` option runs frames and cameras on the host. After cameras, `--until cameras` returns
+the scene and reports for inspection or later training.
 
 1. **frames**: ffmpeg decodes the video; the sharpest frame of each time window is kept, up
    to a cap.
@@ -19,10 +20,9 @@ after the trained splat is downloaded, sized for the owner's M1 with 8 GB of RAM
 5. **check**: the result is confirmed to be a valid Gaussian splat and recorded as artifact
    kind `gaussian_ply` with a `report.json`.
 
-All code is new. Settings and failure cases come from `docs/reconstruction-notes.md`, which
-summarises earlier work on the same problem. Every default value below that comes from
-those notes is labelled "reported by earlier work"; none of them has been measured in this
-repo yet. Values with no source are labelled "proposed, unmeasured".
+The default-setting sources and earlier observations are documented in
+[reconstruction notes](../../../docs/reconstruction-notes.md). The [development log](../../../docs/devlog.md)
+records measurements with their run IDs.
 
 ### Default values
 
@@ -53,7 +53,7 @@ Each value lives in a frozen settings dataclass with a comment naming its source
 | Rotation zero-norm threshold | 1e-8 | proposed, unmeasured |
 | Training Gaussian cap | 3,000,000 | proposed, unmeasured; sized so an 8 GB Mac can clean it (about 0.75 GB at SH degree 3). Earlier work capped at 4M on a 24 GB GPU |
 | Chunk size for reads and neighbour queries | 262,144 Gaussians | proposed, unmeasured |
-| Peak memory budget per Mac step (clean, check) | 1,500,000,000 bytes | proposed, unmeasured; earlier work reported its cleanup running on a 1.1M-Gaussian splat on a laptop CPU |
+| Peak memory budget per clean or check step | 1,500,000,000 bytes | proposed; earlier work reported its cleanup running on a 1.1M-Gaussian splat on a laptop CPU |
 
 ## Glossary
 
@@ -129,8 +129,8 @@ Each value lives in a frozen settings dataclass with a comment naming its source
 
 #### Acceptance Criteria
 
-1. WHEN the Owner runs the CLI without `--until`, THE CLI SHALL run the frames, cameras, train, clean and check steps in that order. The frames and cameras steps SHALL run on the Mac. The train step SHALL run on the Modal_App only after the Spend_Gate check passes. The clean and check steps SHALL run on the Mac after the trained Splat_PLY is downloaded.
-2. WHEN the Owner runs the CLI with `--until cameras`, THE CLI SHALL stop after the cameras step completes, make no call to Modal, print the Scene_Folder path, and exit with status 0.
+1. WHEN the Owner runs the CLI without `--until`, THE CLI SHALL run or reuse frames and cameras and then run train, clean and check in that order. Remote work SHALL be gated by spend approval. THE CLI SHALL use Modal by default and run frames and cameras on the host when `--local` is selected.
+2. WHEN the Owner runs the CLI with `--until cameras`, THE CLI SHALL stop after the cameras step completes or is reused, print the Scene_Folder path, and exit with status 0. A new default camera solve SHALL use Modal with spend approval. A local solve or reused scene SHALL need no Modal calls in this mode.
 3. IF the `--name` value does not match the Commit_Name pattern `^[a-z0-9][a-z0-9_-]{0,63}$`, or holds `__`, THEN THE CLI SHALL print the pattern and the rejected value to standard error, create or change no file under `outputs/`, and exit with status 2 before any step runs.
 4. IF the video path does not exist, does not name a regular file, or names a file the Owner cannot open for reading, THEN THE CLI SHALL print the path it could not read to standard error, create or change no file under `outputs/`, and exit with status 2 before any step runs.
 5. IF a step raises a Stage_Error, THEN THE CLI SHALL run no later step, print the Stage name, the description and the capture advice to standard error, and exit with status 1.
@@ -187,7 +187,7 @@ Each value lives in a frozen settings dataclass with a comment naming its source
 
 ### Requirement 5: Solve the cameras
 
-**User Story:** As the Owner, I want COLMAP to place the selected frames on my Mac at no cost, so that I can test the camera solve before paying for training.
+**User Story:** As the Owner, I want to inspect the COLMAP camera solve before paying for training.
 
 #### Acceptance Criteria
 
@@ -251,9 +251,9 @@ Each value lives in a frozen settings dataclass with a comment naming its source
 
 #### Acceptance Criteria
 
-1. WHEN the cameras step completes, or is recorded as reused in the Report, and the CLI was run without `--until cameras`, THE CLI SHALL check the Spend_Gate on the Mac once, before any Modal call, image build, Run_Volume access or upload.
+1. BEFORE starting a remote camera solve or training, THE CLI SHALL check the Spend_Gate locally before the corresponding Modal call, image build, Run_Volume access or upload.
 2. THE Spend_Gate check SHALL pass only when `REVENANT_APPROVED_SPEND` is set to exactly the one-character string `1`. It SHALL fail when the variable is unset, empty, or has any other value, including `0`, `true`, `yes` and `1` with surrounding whitespace.
-3. IF the Spend_Gate check fails, THEN THE CLI SHALL make zero Modal calls, image builds, Run_Volume accesses and uploads, as recorded by the Modal Fake_Tool in tests. It SHALL print "ready to train" with the absolute Scene_Folder path and the command to continue (`REVENANT_APPROVED_SPEND=1 uv run revenant commit <video> --name <commit>`), with `<video>` and `<commit>` replaced by the values the Owner gave. It SHALL then set the Report status to `ready_to_train` and exit with status 3.
+3. IF the Spend_Gate check fails, THEN THE CLI SHALL leave the pending Modal stage unstarted and exit with status 3. When a completed scene is present and training was requested, THE CLI SHALL write `ready_to_train`, print the absolute Scene_Folder path and show the command to continue with the same capture name and selected prior mode. For a new default camera solve, THE CLI SHALL print how to approve the remote step or select `--local`.
 4. IF the Spend_Gate check fails, THEN THE CLI SHALL leave the Scene_Folder and the existing Step_Reports for the frames and cameras steps byte-for-byte unchanged, and SHALL write no Step_Report for the train, clean or check steps.
 5. THE Pipeline SHALL leave `REVENANT_APPROVED_SPEND` unchanged in its own process environment for the whole run: an unset variable stays unset, and a set variable keeps its exact value.
 6. WHEN the Modal_App module is imported or run, whether through the CLI or directly with Modal's own command line, THE Modal_App SHALL check the Spend_Gate at the top of the module, before it defines any image, volume or function.
@@ -268,7 +268,7 @@ Each value lives in a frozen settings dataclass with a comment naming its source
 1. THE Modal_App SHALL be named `revenant-recon` and SHALL read and write run files only in the Run_Volume under `runs/<Commit_Name>/<run id>/`, building that path from the Commit_Name, the run id and fixed folder names only.
 2. THE Modal_App SHALL pin every apt package as `name=version`, every pip package as `name==version` with no version ranges, every git source by full commit SHA, and the base image `nvidia/cuda:12.4.1-devel` (its full tag, including the OS suffix) by tag plus `sha256` digest, with torch 2.6.0 built for CUDA 12.4 and gsplat 1.5.3 built from its PyPI sdist checked against a pinned SHA-256.
 3. THE Modal_App SHALL compile gsplat's CUDA kernels during the image build for exactly the CUDA architectures 8.0, 8.6, 8.9 and 9.0, and SHALL fail the image build when the compiled kernels cannot be imported, so that no Trainer call compiles CUDA code.
-4. THE Modal_App SHALL import Splat_PLY writing and scene reading from `pipeline/` and SHALL hold no copy of those functions under `infra/modal/`. Cleaning and checking SHALL NOT run on the Modal_App.
+4. THE Modal_App SHALL use `pipeline/` for Splat_PLY writing and scene reading. Its clean and check functions SHALL use the same `pipeline.child` entry point as local synthetic tests.
 5. THE Modal_App SHALL read Modal credentials only from the environment or Modal's own configuration, and SHALL write no credential value to any source file, any file in the Run_Folder or Run_Volume, any log line or any report.
 6. WHEN the CLI starts a training run after the Spend_Gate check passes, THE CLI SHALL create a run id that matches `^[a-z0-9][a-z0-9-]{0,63}$` and differs from every earlier run id of the same Commit_Name, and SHALL record the run id in the Report.
 7. IF the downloaded gsplat sdist's SHA-256 differs from the pinned SHA-256, THEN THE Modal_App's image build SHALL fail before compiling gsplat and SHALL install no gsplat.
@@ -328,7 +328,7 @@ The PLY_IO is a faithful serialiser: it writes and reads non-finite values (NaN 
 8. WHEN the Cleaner finishes, THE Cleaner SHALL record in the clean Step_Report the input Gaussian count, the count removed by each rule, the count kept by the faint-splat guard, the kept count, the removed share, and the opacity cut, isolation factor, neighbour count, guard settings, Cell edge and minimum camera count. Each removed Gaussian SHALL be counted once under the first rule that removes it, and the input count SHALL equal the kept count plus the removal counts.
 9. IF `splat/trained.ply` is missing or cannot be read as a Splat_PLY, THEN THE Cleaner SHALL raise a Stage_Error with Stage `clean` that names the problem and advises re-running the train step, and SHALL NOT write `splat/clean.ply`.
 10. IF fewer than 9 finite Gaussians remain after criterion 1, THEN THE Cleaner SHALL raise a Stage_Error with Stage `clean` that states the finite count and advises filming again with more of the place in view, and SHALL NOT write `splat/clean.ply`.
-11. WHEN the CLI has downloaded `splat/trained.ply` and its SHA-256 matches the one the Trainer reported (Requirement 11.6), THE CLI SHALL run the Cleaner in its own child process on the Owner's Mac. During the clean step it SHALL make zero Modal calls and zero Run_Volume accesses, as recorded by the Modal Fake_Tool in tests.
+11. WHEN the CLI has verified the downloaded trained splat (Requirement 11.6), THE CLI SHALL run cleanup against the training scene and download the cleaned PLY and report. Production runs use the Modal CPU function. Tests may inject a local child runner.
 12. WHEN the Cleaner reads `splat/trained.ply`, THE Cleaner SHALL read the vertex rows in chunks of at most the chunk size, never loading the whole file at once. It SHALL keep in memory, for the whole splat, only positions, opacities and per-Gaussian flags. It SHALL leave `splat/trained.ply` byte-for-byte unchanged whether the clean step succeeds or raises a Stage_Error.
 13. WHEN the Cleaner runs the 8-nearest-neighbour queries of criteria 3 and 4, THE Cleaner SHALL pass at most the chunk size of centres to each query call on the KD-tree, as recorded by an injected KD-tree in tests.
 14. WHEN the Cleaner writes `splat/clean.ply`, THE Cleaner SHALL copy the kept rows from `splat/trained.ply` in chunks of at most the chunk size, never building all kept rows in memory at once.
@@ -352,7 +352,7 @@ The PLY_IO is a faithful serialiser: it writes and reads non-finite values (NaN 
 7. WHEN the Splat_Checker accepts the result, THE Splat_Checker SHALL record the result in the Report as artifact kind `gaussian_ply` with its path relative to the Run_Folder, its SHA-256 and byte size (both computed from the same bytes that were checked), its Gaussian count and its SH degree.
 8. IF `splat/clean.ply` is missing, is 0 bytes, is not binary little-endian, or holds a different amount of vertex data than its header declares, THEN THE Splat_Checker SHALL reject the result and state which of these four failures occurred.
 9. IF Model_IO cannot read the Scene_Folder's `sparse/0` COLMAP_Model, THEN THE Splat_Checker SHALL reject the result and state that the untrained-point-cloud check could not run, rather than skip that check.
-10. WHEN the clean step has written `splat/clean.ply`, THE CLI SHALL run the Splat_Checker in its own child process on the Owner's Mac, with zero Modal calls and zero Run_Volume accesses.
+10. WHEN the clean step has written `splat/clean.ply`, THE CLI SHALL run the checker and verify that the local cleaned PLY matches the SHA-256 checked on Modal. Tests may inject a local child runner.
 11. THE Splat_Checker SHALL read `splat/clean.ply` in chunks of at most the chunk size. It SHALL query the result positions against a KD-tree of the Scene_Folder's 3D points in chunks of at most the chunk size. It SHALL keep its child process's peak resident memory at or below the peak memory budget for a file of up to the Gaussian_Cap Gaussians, and record that peak in bytes in the check Step_Report.
 
 ### Requirement 15: Reports
@@ -391,16 +391,16 @@ The PLY_IO is a faithful serialiser: it writes and reads non-finite values (NaN 
 
 ## Decisions
 
-1. **Output layout:** runs go in `outputs/<commit>/` for now. A place level comes with
-   registration, and this spec's tasks update `structure.md` to match.
+1. **Output layout**. Runs go in `outputs/<commit>/` and places link them through manifests
+   in `outputs/_places/`.
 2. **Ready to train:** the CLI exits with status 3.
 3. **Solve check:** the Solve_Check keeps the Largest_Group only.
 4. **Steering extras:** trimming still ends, dropping jolts, camera-fixed masks and
    level-and-centre are deferred to a later spec.
 5. **Minimum Gaussians:** 50,000, to be reset from the first real desk-video run.
 6. **Training:** H100 for 15,000 steps.
-7. **Clean and check:** both run on the Mac in chunked child processes, within a 1.5 GB
-   peak memory budget. Training is capped at 3M Gaussians so the Mac can clean the result.
+7. **Clean and check**. Both use chunked processing on Modal in production. The clean and
+   check reports record peak memory against their 1.5 GB budget.
 8. **Reruns:** a run with the same video reuses the finished cameras step; a different video
    under an existing Commit_Name is refused.
 9. **Calibrator failure:** a `view_graph_calibrator` failure falls back to `mapper`.

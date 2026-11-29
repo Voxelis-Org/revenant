@@ -25,10 +25,10 @@ still keeps the new commit's own splat and says why there is no diff.
 
 ## Users and capture
 
-- One person with a phone walks through a place and films it, any path.
+- One person walks through a place with a phone, filming overlapping views along a slow path.
 - A later video only has to show some of what stayed the same (walls, floor, furniture).
-- Static scenes only. Footage of moving people, or video that never moves, is refused
-  with capture advice.
+- Keep the scene still and people out of view. Insufficient camera motion or a weak solve can
+  stop reconstruction with capture advice.
 
 ## Build order
 

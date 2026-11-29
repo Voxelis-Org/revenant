@@ -3,20 +3,16 @@
 ## Overview
 
 The plan builds the commit pipeline bottom-up in Python 3.11, in the order the design's
-modules depend on each other: packaging, foundations, the two file formats, the local steps
-(frames and cameras), the Mac-side splat steps (clean and check), orchestration and the CLI,
-and last the Modal side. `scripts/check.sh` (ruff + pytest) passes after every task, because
-no test is added before the code it tests.
+modules depend on each other. The original task order built the CPU stages before the
+Modal integration. The default runtime now runs the heavy stages on Modal as described in
+the [design](design.md#architecture). Run `scripts/check.sh` after every task.
 
 Rules for every task:
 
 - Read `.kiro/steering/`, `AGENTS.md`, `requirements.md` and `design.md` first. The design's
   signatures, layouts and messages are the contract.
-- Never run `modal run`, `modal deploy` or `modal serve`, never build a Modal image and never
-  touch the Run_Volume. Never set `REVENANT_APPROVED_SPEND` or `MODAL_IS_REMOTE` in a shell, in
-  a subprocess environment, or in any test that uses a real tool. A test that needs a passed
-  gate gives it to `run_commit` with Fake_Tools only, as the design says. Modal is exercised
-  only through the Fake_Tool.
+- Automated tests exercise Modal through fakes and leave spend approval unset. Follow
+  [AGENTS.md](../../../AGENTS.md) for deliberate runs on real footage.
 - Keep tests light for the 8 GB M1: small arrays, small synthetic clips, `tmp_path` folders.
 - Settings come from `docs/reconstruction-notes.md` as the design records them. Copy no code
   from, and import nothing from, any earlier work.

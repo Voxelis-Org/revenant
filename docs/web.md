@@ -1,15 +1,15 @@
 # Web app (build order step 4)
 
-`uv run revenant serve`, then open http://127.0.0.1:8780/. The server sends `web/` as the app
-(no build step, no framework) and the API under `/api/v1` (docs/api.md). three.js and the splat
-renderer load from cdn.jsdelivr.net at pinned versions (the import map in `web/index.html`).
+Run `uv run revenant serve` and open http://127.0.0.1:8780/. In a fresh checkout, open
+[/demo/index.html](http://127.0.0.1:8780/demo/index.html) for the bundled, owner-redacted comparison.
+The 3D views need WebGL and access to the pinned renderer on jsDelivr. [HTTP API](api.md)
 
 ## Pages
 
 | Path | Shows |
 |---|---|
 | `/` | places, a form to create one (adopting finished commits), commits in no place, all diffs |
-| `/demo/index.html` | a still from the owner-redacted desk diff and a link to orbit the model |
+| `/demo/index.html`, `/demo/3d/index.html` | the redacted still and the interactive diff with two saved viewpoints |
 | `/p/<place>` | the timeline, oldest first: base, status, Gaussians, latest job, a diff chip between neighbours; forms to diff two commits and to add a commit (upload a video) |
 | `/c/<commit>` | the commit's splat in 3D, with its report, camera coverage advice and the number of splats discarded outside capture coverage |
 | `/d/<older>/<newer>` | the diff in 3D: added green, removed red, unfilmed grey |
@@ -18,7 +18,7 @@ renderer load from cdn.jsdelivr.net at pinned versions (the import map in `web/i
 
 A place page polls every 3 s while one of its jobs is queued or running, a job page every 2 s.
 "Remove from place" only edits the place's list; the commit's files in `outputs/` stay.
-Choose **Depth + wall refinement** when uploading. The commit page shows the applied mode. [Geometry priors](reconstruction-notes.md#optional-geometry-priors)
+In **Add a commit**, choose **Standard**, **Depth priors**, or **Depth + wall refinement**. The commit page shows the mode used and any fallback. [Geometry priors](reconstruction-notes.md#optional-geometry-priors)
 
 ## What needs spend approval
 
@@ -32,8 +32,8 @@ upload the page asks `/health` and sends nothing when paid jobs are off or no jo
 - Left drag: orbit. Scroll: zoom. Right drag: pan.
 - W A S D: move forward, left, back, right. Q / E: down / up. Shift: faster.
 
-## Files
+## Export evidence
 
-`web/index.html` (shell and import map), `web/style.css`, `web/app.js` (router and pages),
-`web/api.js` (every API call), `web/viewer.js` + `web/viewer.css` (the 3D viewers).
-Tests: `tests/test_web.py`.
+On a diff with check sheets, open **Review and export evidence**, select an angle and use **Wipe**.
+**Download evidence** saves one HTML file with the selected sheet, provenance, and a handoff note.
+The export contains the source photo from that sheet. Review it before sharing.

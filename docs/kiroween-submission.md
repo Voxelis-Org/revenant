@@ -4,11 +4,11 @@
 
 A workshop lead taking over a shift can often tell something moved, but a phone video leaves them scrubbing for the right angle. Revenant gives a space a commit history. Film the space at two points in time, reconstruct each capture in 3D, and compare them from matching viewpoints. At handoff, the lead can see where an item was removed and where another look is needed.
 
-Revenant is a Frankenstein entry. It combines FFmpeg video decoding and motion-aware frame selection with COLMAP camera reconstruction, gsplat 3D Gaussian splatting, and a multi-view depth comparison. The joint camera solve lets both visits share a coordinate system. The depth comparison distinguishes observed empty space from insufficient coverage. When the captures cannot be placed together reliably, the app keeps both commits and explains why a diff is unavailable.
+Revenant is a Frankenstein entry. It combines FFmpeg video decoding and sharp-frame selection with COLMAP camera reconstruction, gsplat 3D Gaussian splatting, and a multi-view depth comparison. The joint camera solve lets both visits share a coordinate system. The depth comparison distinguishes observed empty space from insufficient coverage. When the captures cannot be placed together reliably, the app keeps both commits and explains why a diff is unavailable.
 
 ## Desk run results
 
-The [interactive desk demo](../web/demo/index.html) uses the owner-redacted 3D diff from the November 21 Modal run for `test2-a` → `test2-b`. The owner removed private details in SuperSplat. The base capture ran as `20261121-083315-a0a434`, the newer capture ran as `20261120-181614-9ed048`, and the joint registration was `0aa11c32c3e1`. [Development log](devlog.md)
+The bundled demo uses the owner-redacted 3D diff from the November 21 Modal comparison of `test2-a` and `test2-b`. The owner removed private details in SuperSplat. The base capture ran as `20261121-083315-a0a434`, the newer capture ran as `20261120-181614-9ed048`, and the joint registration ID was `0aa11c32c3e1`. [Try the demo locally](../README.md#try-the-desk-comparison) · [Development log](devlog.md)
 
 | Measured in this run | Result |
 | --- | ---: |
@@ -18,7 +18,11 @@ The [interactive desk demo](../web/demo/index.html) uses the owner-redacted 3D d
 | Older splats marked unfilmed | 5,835 |
 | Judged older splats classified as unchanged | 72.6% |
 
-The run found the three documented removals, an oil bottle, a box, and a booklet. The one green region was likely a false positive and the jar's new lid went undetected. The table describes a single pair of captures. The splat counts are model elements and the regions are groups of those elements. [Registration and diff](registration-and-diff.md)
+The run found three removals, an oil bottle, a box, and a booklet. The green region was likely a false positive and the jar's new lid went undetected. The metrics describe the automated comparison before redaction. The splat counts are model elements, and regions group those elements. [Registration and diff](registration-and-diff.md)
+
+### Later wall-refinement validation
+
+The November 29 Modal smoke run `walls-validation/20261129-140926-a0fa11` reused the saved `test2-a` camera solve. It fitted depth in 133 frames, accepted 91 planar patches across 53 frames, and used depth supervision in 68 of 80 training steps. This run exercised the new training path. The bundled comparison comes from the November 21 run above. [Geometry priors](reconstruction-notes.md#optional-geometry-priors) · [Development log](devlog.md)
 
 ## How Kiro shaped the build
 
@@ -41,13 +45,14 @@ Voxelis-Kiroween, a separate entry for turning a single video into a shareable 3
 | 0:40–1:15 | Orbit the redacted Diff, jump to a removal, and switch viewpoints. | “Both visits are aligned. Red marks where an object was removed. Grey means the second video left too little evidence to tell.” |
 | 1:15–1:40 | Show the run evidence and, if a capture pair is cleared for public viewing, a local evidence export. | “The diff found three removals. The green patch is a likely false positive, and the new lid was missed. The owner removed private details from the demo model.” |
 | 1:40–2:15 | Show the Kiro requirements, design, tasks, and one running hook or its real log. Show the empty-array trainer regression and fix. | “Kiro helped turn the workflow into staged, testable contracts. A property test found a failure before an expensive GPU run was needed.” |
-| 2:15–2:35 | Return to the comparison and show the verified demo URL. | “The next shift can start with where to look. Try both views in the desk demo.” |
+| 2:15–2:35 | Return to the redacted model and show the demo URL once verified. | “The next shift can start with where to look. Try both camera viewpoints in the desk demo.” |
 
 Use footage and audio you have permission to publish. Choose a public video title and description that distinguish the recorded real-data comparison from a live reconstruction. [Official rules](https://kiroween.devpost.com/rules)
 
 ## Submission and judging access
 
-- Submit under **Frankenstein** by **December 4, 2026 at 2:00 p.m. PST** (**December 5 at 3:30 a.m. IST**). Each of impact, Kiro implementation, design, innovation, and presentation carries 20% of the score. [Official rules](https://kiroween.devpost.com/rules)
-- Include the functional demo URL, the public open-source GitHub repository with assets and instructions, the project description, the Kiro writeup, and a public YouTube demo under three minutes. Keep `.kiro/` tracked at the repository root. [Submission requirements](https://kiroween.devpost.com/rules)
-- Publish the read-only demo through GitHub Pages. Set **Settings → Pages → Build and deployment → Source** to **GitHub Actions**, then run the [Publish demo workflow](../.github/workflows/publish-demo.yml) and use the URL returned by the deployment. Verify that the demo loads in a fresh browser with no sign-in and keep it available through **January 29, 2027 at 1:00 p.m. PST**. [Testing requirements](https://kiroween.devpost.com/rules)
-- The clone-first evaluation path is in the [README](../README.md). The public demo serves an owner-redacted comparison. The full local app and CLI reconstruct and compare new captures with an authorized Modal account.
+The clone-first evaluation path serves the bundled comparison without a Modal account. Open the redacted model, select a removed region, and try both viewpoints. To evaluate the full pipeline, use the local app or CLI with two new captures and an authorized Modal account. [Local evaluation](../README.md#try-the-desk-comparison) · [Compare your own captures](../README.md#compare-your-own-captures)
+
+1. Submit under **Frankenstein** by **December 4, 2026 at 2:00 p.m. PST** (**December 5 at 3:30 a.m. IST**). Include the working demo URL, the public open-source GitHub repository, the project description, the Kiro writeup, and a public YouTube demo under three minutes. Keep `.kiro/` tracked at the repository root. [Official rules](https://kiroween.devpost.com/rules)
+2. After public release is approved, set **Settings → Pages → Build and deployment → Source** to **GitHub Actions**. Run **Publish demo** on `main` and use the URL returned by the deployment. The workflow stages the reviewed demo files. [Publish demo workflow](../.github/workflows/publish-demo.yml)
+3. Verify the deployed still, 3D viewer, and saved viewpoints in a signed-out browser. Keep the demo accessible through **January 29, 2027 at 1:00 p.m. PST**. [Testing requirements](https://kiroween.devpost.com/rules)

@@ -6,11 +6,11 @@
 trained, cleaned Gaussian splat `outputs/<commit>/splat/clean.ply`, recorded in
 `outputs/<commit>/report.json` as artifact kind `gaussian_ply`.
 
-The Owner's Mac (M1, 8 GB) runs everything except training: decoding and frame selection,
-COLMAP, the solve check, undistortion, cleanup and the final check. Training runs once on a
-Modal H100, and only after the Spend_Gate passes on the Mac. Clean and check run in child
-processes that read and write the splat in chunks, so their peak memory stays below 1.5 GB
-for a splat of up to 3,000,000 Gaussians.
+The local CLI validates inputs, checks spend approval, and downloads and verifies artifacts.
+Decoding, frame selection, COLMAP, cleanup and validation use Modal CPU functions by default.
+Training uses a Modal H100. The optional geometry app estimates depth on a GPU and checks walls
+on a CPU. Clean and check read and write splats in chunks and record peak memory against their
+1.5 GB budget. The `--local` option runs frames and cameras locally.
 
 Main design choices:
 
@@ -19,16 +19,16 @@ Main design choices:
   Tests replace each tool with a Fake_Tool. A run that used a fake is marked `simulated`.
 - **Two decode passes.** Pass 1 pipes small grey frames (320 px wide) to score every frame.
   Pass 2 asks ffmpeg for only the selected frames (`select` filter), already scaled to at most
-  1600 px. The Mac never holds more than one full-size frame at a time.
+  1600 px. Both passes stream frames.
 - **The Scene_Folder is the hand-off.** `scene/` holds an undistorted pinhole model and its
   images. The cameras Step_Report marks it complete only after it has been checked. A rerun
   with the same video reuses it and goes straight to training.
-- **The spend gate comes before any Modal import.** `pipeline/run.py` checks
-  `REVENANT_APPROVED_SPEND == "1"` before it calls the Modal factory. `infra/modal/app.py`
-  checks it again on its first lines, before `import modal`.
+- **The spend gate comes before Modal work.** `pipeline/cli.py` checks before starting a
+  remote solve, and `pipeline/run.py` checks before creating the training client. The Modal
+  app modules check again before importing Modal locally.
 - **One trainer, pinned.** gsplat 1.5.3 is built from its hash-checked sdist for sm_80, 86, 89
-  and 90 during the image build. The trainer resets opacity itself, because gsplat 1.5.3's
-  own reset never runs. It also stops growth at the Gaussian cap.
+  and 90 during the image build. The default MCMC strategy caps growth at one million
+  Gaussians. The alternate default-strategy path applies its own opacity reset.
 
 Requirements served: all of Requirements 1 to 16. Each module below lists the criteria it
 covers.
@@ -56,33 +56,34 @@ All of these were checked while writing this design. None is a measurement of a 
 
 ```mermaid
 flowchart TD
-    A["revenant commit &lt;video&gt; --name &lt;commit&gt; [--until cameras]<br/>pipeline/cli.py (parent process, Mac)"] --> B{"arguments valid?<br/>name pattern, readable file,<br/>Run_Folder owned by this video"}
+    A["revenant commit &lt;video&gt; --name &lt;commit&gt;"] --> B{"Name, input and run folder valid?"}
     B -- no --> E2["exit 2<br/>no file written"]
-    B -- yes --> C{"cameras step complete<br/>for this SHA-256?"}
-    C -- yes --> G
-    C -- no --> F["frames step (Mac, parent)<br/>probe.py: ffprobe<br/>frame_select.py: ffmpeg pipe, 2 passes"]
-    F --> K["cameras step (Mac, parent)<br/>colmap_run.py: COLMAP 4.2.1 CPU<br/>solve_check.py, undistort, scene check"]
-    K --> U{"--until cameras?"}
+    B -- yes --> C{"Reusable camera solve<br/>for the same video?"}
+    C -- yes --> U
+    C -- no --> F["Frames + cameras<br/>Modal CPU with approval, or --local"]
+    F --> U{"--until cameras?"}
     U -- yes --> E0a["status cameras_done, exit 0"]
-    U -- no --> G{"Spend_Gate<br/>REVENANT_APPROVED_SPEND == '1'"}
-    G -- no --> E3["status ready_to_train, exit 3<br/>zero Modal calls"]
-    G -- yes --> M["import infra.modal.client (lazy)<br/>upload scene to volume revenant-recon-runs"]
-    M --> T["train (Modal H100, app revenant-recon)<br/>infra/modal/app.py + trainer.py"]
-    T --> D["download splat/trained.ply<br/>compare SHA-256"]
-    D --> CL["clean step (Mac, child process)<br/>python -m pipeline.child clean"]
-    CL --> CK["check step (Mac, child process)<br/>python -m pipeline.child check"]
-    CK --> E0b["status completed, exit 0<br/>prints clean.ply path and Gaussian count"]
+    U -- no --> G{"Training spend approved?"}
+    G -- no --> E3["status ready_to_train, exit 3"]
+    G -- yes --> M["Upload undistorted scene to the run volume"]
+    M --> P["Prepare depth or wall priors if requested"]
+    P --> T["Train on Modal H100"]
+    T --> D["Download and hash-check trained.ply"]
+    D --> CL["Clean on Modal CPU and download clean.ply"]
+    CL --> CK["Check on Modal CPU and compare the local hash"]
+    CK --> E0b["status completed, exit 0"]
 ```
 
 | Step | Process | Tools | Network | Spends money |
 |---|---|---|---|---|
 | argument and Run_Folder checks | CLI parent | none | no | no |
-| frames (`probe` + selection) | CLI parent | ffprobe, ffmpeg | no | no |
-| cameras | CLI parent | COLMAP 4.2.1 (CPU) | no | no |
+| frames (`probe` + selection) | Modal CPU by default | ffprobe, ffmpeg | yes on Modal | yes on Modal |
+| cameras | Modal CPU by default | COLMAP 4.2.1 | yes on Modal | yes on Modal |
 | Spend_Gate | CLI parent | none | no | no |
+| optional geometry | Modal GPU for depth, Modal CPU for walls | MoGe-2 and multi-view checks | yes | yes |
 | train | CLI parent drives Modal; training runs in a Modal container | Modal client, gsplat on H100 | yes | yes |
-| clean | child process on the Mac | scipy KD-tree | no | no |
-| check | child process on the Mac | scipy KD-tree | no | no |
+| clean | Modal CPU using `pipeline.child` | scipy KD-tree and training camera coverage | yes | yes |
+| check | Modal CPU using `pipeline.child` | splat validation and scipy KD-tree | yes | yes |
 
 ### Run_Folder layout
 
@@ -1486,8 +1487,8 @@ How the build enforces Requirements 10.2, 10.3 and 10.7:
 6. **Errors** (11.8): any exception from `train.remote`, including Modal's
    `FunctionTimeoutError` at 3600 s, becomes `StageError("train", f"training run {run_id} failed: …", advice)`.
 
-The gate sits at both ends. `run.py` calls `approved(env)` once, after the cameras step and
-before `tools.modal_factory()` (9.1, 9.3). `infra.modal.client` imports `infra.modal.app`,
+`cli.py` checks the gate before a remote camera solve, and `run.py` checks it before
+`tools.modal_factory()` for training (9.1, 9.3). `infra.modal.client` imports `infra.modal.app`,
 whose first statements re-check the gate before `import modal` (9.6, 9.7). In a Modal function
 container, `MODAL_IS_REMOTE=1` skips the check, because the owner's variable does not exist
 there. Credentials come only from Modal's own config (`~/.modal.toml`) or `MODAL_TOKEN_*`

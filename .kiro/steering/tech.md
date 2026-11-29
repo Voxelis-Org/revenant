@@ -10,23 +10,23 @@
 - **gsplat 1.5.3** (Apache-2.0) on a **Modal GPU** for training. Modal app `revenant-recon`.
   torch 2.6.0 + CUDA 12.4. Build gsplat's CUDA kernels at image build time, hash-checked,
   so no job JIT-compiles.
-- **numpy** for everything on the CPU side; scipy only where a KD-tree is needed.
+- **numpy** for CPU geometry, with scipy for neighbourhood queries and optional wall refinement.
 - **pytest + Hypothesis** for tests; **ruff** for lint and format.
 
 ## Pipeline steps (CPU unless marked)
 
 1. probe: duration, size, fps, rotation; refuse clips over the length limit.
-2. frame_select: score every frame at 320 px (Laplacian sharpness, change, contrast),
-   trim still ends, drop jolts, spread picks by motion, mask what is fixed to the camera.
+2. frame_select: score every frame at 320 px using Laplacian sharpness, then keep the sharpest
+   frame per window and write colour frames plus equalised grey copies.
 3. colmap: SIFT on equalised grey copies, sequential matching (overlap 15-25), global mapper,
    keep the largest model, undistort to pinhole `scene/sparse/0` + `scene/images`.
 4. solve_check: drop images not tied to the main group (pairs sharing < 30 points). Report
    limited upward coverage after undistortion when the poses agree on the estimated up axis.
-5. align: level and centre the scene (rigid, scale 1).
-6. train (**GPU**): gsplat, SfM init, L1 + 0.2 SSIM, writes a standard 3DGS PLY. Optional
+5. train (**GPU**): gsplat, SfM init, 0.8 L1 + 0.2 (1 − SSIM), writes a standard 3DGS PLY. Optional
    depth on Modal GPU and wall refinement on CPU provide extra seeds and depth supervision.
-7. cleanup: drop non-finite, faint (opacity < 0.005, with a surface guard) and isolated splats,
+6. cleanup: drop non-finite, faint (opacity < 0.005, with a surface guard) and isolated splats,
    then those whose centres land inside fewer than two training frames. Refuse to remove more than 70 %.
+7. check: validate the cleaned PLY and record its hash and Gaussian count in the commit report.
 
 Details, defaults and known failure cases: `docs/reconstruction-notes.md`.
 
