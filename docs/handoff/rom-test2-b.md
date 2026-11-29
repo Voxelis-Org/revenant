@@ -10,8 +10,8 @@ tools' `what_changed` output and the ringed check sheets of the real desk run (M
 2. The yellow "Pratibha" booklet behind it (region 2, 4,329).
 3. The red MOTI soap box on the left (region 3, 3,911).
 
-**Added:** nothing confirmed. Region 4 (green) lies on the face-wash box, which stands in both
-videos, so it is likely a false positive.
+**Added:** region 4 (green) is the face-wash box in its new place: it was moved a little
+between the videos (confirmed by the owner).
 
 **Not checked:** 5,835 older splats the newer video never saw (grey).
 

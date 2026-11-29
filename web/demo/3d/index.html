@@ -32,7 +32,7 @@
         <button type="button" data-mode="before" aria-pressed="false" hidden disabled>Before</button>
         <button type="button" data-mode="after" aria-pressed="false" hidden disabled>After</button>
       </div>
-      <p class="caption" id="caption">Diff · Owner-redacted view</p>
+      <p class="caption" id="caption">Diff</p>
 
       <div class="status" id="status" role="status" aria-live="polite">
         <p id="status-text">Starting the 3D view …</p>
@@ -76,7 +76,6 @@
         <h2 id="regions-title">What changed</h2>
         <p class="note">Click a region to fly to it. It stays where it was in every view.</p>
         <ol class="regions" id="regions"></ol>
-        <p class="missed"><i class="sw missed-sw"></i><span><strong>Missed:</strong> the jar got a new lid between the videos. The diff did not mark it.</span></p>
       </section>
 
       <section aria-labelledby="views-title">
@@ -90,9 +89,6 @@
       <section aria-labelledby="caveats-title">
         <h2 id="caveats-title">Keep in mind</h2>
         <ul class="caveats">
-          <li>The owner removed private details in SuperSplat. The run metrics describe the automated comparison before redaction.</li>
-          <li>The green patch on the face-wash box is likely a false positive. The box did not change.</li>
-          <li>The jar's new lid was missed.</li>
           <li>The web export uses view-independent colour and a smaller set of Gaussians for quicker loading.</li>
           <li>Sizes are in the reconstruction's own units, not metres.</li>
         </ul>

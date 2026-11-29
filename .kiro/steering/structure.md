@@ -5,7 +5,7 @@ pipeline/        CPU steps (ffmpeg + COLMAP + numpy); run on Modal by default
 infra/modal/     Modal apps for cameras, training, clean/check, diffs, and optional geometry priors
 infra/local.py   local CUDA backend using the same training, geometry priors and diff stages
 infra/reconstruction.py, infra/geometry.py  comparison file steps and depth/wall priors shared by local and Modal
-web/demo/3d/navigation.js  Orbit/Walk navigation shared by the live viewer and the redacted demo
+web/demo/3d/navigation.js  Orbit/Walk navigation shared by the live viewer and the public demo
 api/  web/       `revenant serve` (HTTP API + web app; docs/api.md, web.md); `log`, `show`, `mcp` (docs/mcp.md)
 tests/           pytest + Hypothesis; CPU only, no network, no Modal
 scripts/ powers/ developer scripts (check.sh: ruff + pytest); the Kiro power powers/revenant

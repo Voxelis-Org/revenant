@@ -344,7 +344,7 @@ def test_caution_notes_fire_as_written() -> None:
 
 def test_desk_numbers_fire_no_hint() -> None:
     """The desk run's region boxes and filmed box, copied from its diff.json (2026-11-21; not
-    re-measured), trip no rule. Region 4, the likely false positive, is not caught by these
+    re-measured), trip no rule. Region 4, the moved face-wash box, is not caught by these
     heuristics, and the text says a region can still be wrong."""
     boxes = [
         ([1.322, 0.942, 1.285], [2.316, 2.539, 2.712]),

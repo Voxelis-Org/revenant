@@ -87,8 +87,8 @@
     {
       "id": 3,
       "kind": "added",
-      "label": "Face-wash box (likely false positive)",
-      "note": "Part of the face-wash box, which did not change: most likely a false positive.",
+      "label": "Face-wash box (moved)",
+      "note": "The face-wash box, moved a little between the videos: green where it now stands.",
       "gaussians": 3453,
       "centre": [
         -0.1898,

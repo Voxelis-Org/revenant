@@ -1,13 +1,13 @@
 # Web app (build order step 4)
 
-Run `revenant gui` in a [local project](local.md) to open it in your browser, or run `uv run revenant serve` and open the [local app](http://127.0.0.1:8780/) or the [redacted demo](http://127.0.0.1:8780/demo/index.html), which is also live at [revenant.voxelis.in](https://revenant.voxelis.in/) (`scripts/deploy_demo.sh`). The 3D views need WebGL and access to the pinned renderer on jsDelivr. [HTTP API](api.md)
+Run `revenant gui` in a [local project](local.md) to open it in your browser, or run `uv run revenant serve` and open the [local app](http://127.0.0.1:8780/) or the [demo](http://127.0.0.1:8780/demo/index.html), which is also live at [revenant.voxelis.in](https://revenant.voxelis.in/) (`scripts/deploy_demo.sh`). The 3D views need WebGL and access to the pinned renderer on jsDelivr. [HTTP API](api.md)
 
 ## Pages
 
 | Path | Shows |
 |---|---|
 | `/` | places, a form to create one (adopting finished commits), commits in no place, all diffs |
-| `/demo/index.html`, `/demo/3d/index.html` | the redacted still and the interactive diff with two saved viewpoints |
+| `/demo/index.html`, `/demo/3d/index.html` | the still and the interactive diff with two saved viewpoints |
 | `/p/<place>` | the timeline, oldest first: base, status, Gaussians, latest job, a diff chip between neighbours; forms to diff two commits and to add a commit (upload a video) |
 | `/c/<commit>` | the commit's splat in 3D, with its report, camera coverage advice and the number of splats discarded outside capture coverage |
 | `/d/<older>/<newer>` | the diff in 3D: added green, removed red, unfilmed grey |

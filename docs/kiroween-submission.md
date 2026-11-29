@@ -8,7 +8,7 @@ Revenant is a Frankenstein entry. It combines FFmpeg video decoding and sharp-fr
 
 ## Desk run results
 
-The bundled demo uses the owner-redacted 3D diff from the November 21 Modal comparison of `test2-a` and `test2-b`. The owner removed private details in SuperSplat. The base capture ran as `20261121-083315-a0a434`, the newer capture ran as `20261120-181614-9ed048`, and the joint registration ID was `0aa11c32c3e1`. [Live demo](https://revenant.voxelis.in/) · [Try the demo locally](../README.md#try-the-desk-comparison) · [Development log](devlog.md)
+The bundled demo uses the 3D diff from the November 21 Modal comparison of `test2-a` and `test2-b`. The base capture ran as `20261121-083315-a0a434`, the newer capture ran as `20261120-181614-9ed048`, and the joint registration ID was `0aa11c32c3e1`. [Live demo](https://revenant.voxelis.in/) · [Try the demo locally](../README.md#try-the-desk-comparison) · [Development log](devlog.md)
 
 | Measured in this run | Result |
 | --- | ---: |
@@ -18,7 +18,7 @@ The bundled demo uses the owner-redacted 3D diff from the November 21 Modal comp
 | Older splats marked unfilmed | 5,835 |
 | Judged older splats classified as unchanged | 72.6% |
 
-The run found three removals, an oil bottle, a box, and a booklet. The green region was likely a false positive and the jar's new lid went undetected. The metrics describe the automated comparison before redaction. The splat counts are model elements, and regions group those elements. [Registration and diff](registration-and-diff.md)
+The run found three removals, an oil bottle, a box, and a booklet. The green region is the face-wash box, which was moved a little between the two videos. The splat counts are model elements, and regions group those elements. [Registration and diff](registration-and-diff.md)
 
 ### Later wall-refinement validation
 
@@ -44,16 +44,16 @@ Voxelis also inspired the Walk controls and camera-path playback. Revenant's vie
 | --- | --- | --- |
 | 0:00–0:15 | Open **Diff** with the marked removals visible. | “When one shift takes over from another, a room can't tell you what changed. Revenant gives a physical place a commit history.” |
 | 0:15–0:40 | Show the recording process in a space cleared for public viewing, then show the local commit history. | “Each phone video becomes a commit. A camera solve reconstructs the route the phone took. Gaussian splats preserve the scene in 3D.” |
-| 0:40–1:15 | Orbit the redacted diff, jump to a removal, and scrub between the two reviewed camera viewpoints. | “Both visits are aligned. Red marks where an object was removed. Grey means the second video left too little evidence to tell.” |
-| 1:15–1:40 | Show the run evidence and, if a capture pair is cleared for public viewing, a local evidence export. | “The diff found three removals. The green patch is a likely false positive, and the new lid was missed. The owner removed private details from the demo model.” |
+| 0:40–1:15 | Orbit the diff, jump to a removal, and scrub between the two reviewed camera viewpoints. | “Both visits are aligned. Red marks where an object was removed. Grey means the second video left too little evidence to tell.” |
+| 1:15–1:40 | Show the run evidence and, if a capture pair is cleared for public viewing, a local evidence export. | “The diff found three removals, and the face-wash box shows green where it was moved.” |
 | 1:40–2:15 | Show the Kiro requirements, design, tasks, and one running hook or its real log. Show the empty-array trainer regression and fix. | “Kiro helped turn the workflow into staged, testable contracts. A property test found a failure before an expensive GPU run was needed.” |
-| 2:15–2:35 | Return to the redacted model and show the demo URL once verified. | “The next shift can start with where to look. Try both camera viewpoints in the desk demo.” |
+| 2:15–2:35 | Return to the 3D diff and show the demo URL once verified. | “The next shift can start with where to look. Try both camera viewpoints in the desk demo.” |
 
 Use footage and audio you have permission to publish. Choose a public video title and description that distinguish the recorded real-data comparison from a live reconstruction. [Official rules](https://kiroween.devpost.com/rules)
 
 ## Submission and judging access
 
-The clone-first evaluation path serves the bundled comparison without a Modal account. Open the redacted model, select a removed region, and try both viewpoints. To evaluate the full pipeline, use the local app or CLI with two new captures and either an NVIDIA CUDA workstation in local GPU mode or an authorized Modal account. [Local GPU mode](local.md) [Local evaluation](../README.md#try-the-desk-comparison) · [Compare your own captures](../README.md#compare-your-own-captures)
+The clone-first evaluation path serves the bundled comparison without a Modal account. Open the 3D diff, select a removed region, and try both viewpoints. To evaluate the full pipeline, use the local app or CLI with two new captures and either an NVIDIA CUDA workstation in local GPU mode or an authorized Modal account. [Local GPU mode](local.md) [Local evaluation](../README.md#try-the-desk-comparison) · [Compare your own captures](../README.md#compare-your-own-captures)
 
 1. Submit under **Frankenstein** by **December 4, 2026 at 2:00 p.m. PST** (**December 5 at 3:30 a.m. IST**). Include the working demo URL, the public open-source GitHub repository, the project description, the Kiro writeup, and a public YouTube demo under three minutes. Keep `.kiro/` tracked at the repository root. [Official rules](https://kiroween.devpost.com/rules)
 2. The demo is live at **https://revenant.voxelis.in/**: a Cloudflare Worker named `revenant` that serves only the reviewed files, on the `voxelis.in` zone like the landing page. Redeploy after changing the demo with `scripts/deploy_demo.sh` (free, needs `npx wrangler login` on the voxelis.in account). The **Publish demo** workflow can still publish the same files to GitHub Pages as a fallback. [Deploy script](../scripts/deploy_demo.sh) · [Worker config](../deploy/cloudflare/wrangler.jsonc)

@@ -62,9 +62,9 @@ diff in `cautions`. `revenant show a..b` and the `what_changed` tool print them 
 | the alignment may be slightly off | older or newer fit error over 3 % |
 
 The thresholds are heuristics, **not measured against labelled changes**, and every hint says
-"may". On the real desk run none fires: region 4, the added region the devlog calls a likely
-false positive, is not caught by these rules (its box overlaps no removed box, it holds 73 % of
-the largest region's Gaussians and it sits well inside the filmed box). The text then says so
+"may". On the real desk run none fires. Region 4, the added region, is the face-wash box, which the
+owner moved a little between the videos; its box overlaps no removed box, it holds 73 % of the
+largest region's Gaussians and it sits well inside the filmed box. The text then says so
 ("none fired ... a region can still be a false positive"), so no hint is read as a clean bill.
 Examples of every hint come from synthetic reports in `tests/test_api_history.py`, e.g.
 `Region 2 (added) may be region 1 moved rather than something new: their boxes overlap by 12% of the smaller box.`
@@ -186,8 +186,8 @@ caption. The Agent can then match "region 2" to the object under it instead of g
 `uv run revenant show test2-a..test2-b` lists which sheets each region falls in; the ringed
 sheets themselves are only sent to the Agent, not stored (the captures are of a private home, so
 no sheet is committed here). On the desk run, *sheet 000606 as the server sends it has ring 1 on the oil bottle at the right
-edge, 2 on the yellow booklet, 3 on the MOTI box, and the cyan 4 on the face-wash box. That box is in
-both videos, so region 4 is the likely false positive noted in the devlog.* A ring marks where
+edge, 2 on the yellow booklet, 3 on the MOTI box, and the cyan 4 on the face-wash box. The owner moved
+that box a little between the videos, so region 4 is the box in its new place.* A ring marks where
 the centre falls, not proof that it is visible: from some cameras something nearer hides it.
 No ring is drawn when the older commit's solve is missing or comes from another run than the diff.
 

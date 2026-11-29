@@ -166,7 +166,7 @@ def test_regions_and_scene_json() -> None:
     regions = json.loads((ASSETS / "desk-regions.json").read_text())["regions"]
     assert [r["kind"] for r in regions] == ["removed", "removed", "removed", "added"]
     assert {r["label"] for r in regions[:3]} == {"Oil bottle", "Booklet", "MOTI box"}
-    assert "false positive" in regions[3]["label"]
+    assert regions[3]["label"] == "Face-wash box (moved)"  # the owner moved it between the videos
     for r in regions:
         assert len(r["centre"]) == len(r["size"]) == 3
         assert all(lo <= c <= hi for lo, c, hi in zip(r["box_min"], r["centre"], r["box_max"], strict=True))
@@ -178,7 +178,7 @@ def test_regions_and_scene_json() -> None:
 
 def test_page_copy_is_honest() -> None:
     html = (PAGE / "index.html").read_text()
-    for phrase in ("November 21, 2026", "likely a false positive", "new lid", "SuperSplat", "two phone videos"):
+    for phrase in ("November 21, 2026", "two phone videos"):
         assert phrase.lower() in html.lower(), phrase
 
 

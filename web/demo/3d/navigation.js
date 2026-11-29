@@ -1,4 +1,4 @@
-// Navigation shared by the live comparison and the standalone, redacted demo.
+// Navigation shared by the live comparison and the standalone demo.
 
 const clamp = (x, low, high) => Math.max(low, Math.min(high, x));
 const mix = (a, b, t) => a.map((x, i) => x + (b[i] - x) * t);

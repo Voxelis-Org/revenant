@@ -73,7 +73,7 @@ placement and train settings match. `--redo-registration` recomputes both.
 ## Measured on test2
 
 The November 21 Modal comparison of `test2-a` and `test2-b` kept 114 newer camera frames in the
-joint placement. It flagged three removed regions and one likely false addition, marked 5,835
-older splats unfilmed, and missed the jar lid change. The checked-in demo comes from that run after
+joint placement. It flagged three removed regions and one added region (the face-wash box, which the owner had
+moved a little), marked 5,835 older splats unfilmed, and missed the jar lid change. The checked-in demo comes from that run after
 owner redaction. The November 29 wall-refinement smoke run reused the desk camera solve and
 verified depth-supervised training. [Run IDs and results](kiroween-submission.md#desk-run-results)

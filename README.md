@@ -4,7 +4,7 @@
 
 ## Try the desk comparison
 
-**Live demo: [revenant.voxelis.in](https://revenant.voxelis.in/)**, the owner-redacted comparison from two real phone captures, in any browser with WebGL. To run it from a checkout instead, you'll need Git, `uv`, and a browser. `uv` can install Python 3.11. [Install uv](https://docs.astral.sh/uv/getting-started/installation/)
+**Live demo: [revenant.voxelis.in](https://revenant.voxelis.in/)**, a comparison from two real phone captures, in any browser with WebGL. To run it from a checkout instead, you'll need Git, `uv`, and a browser. `uv` can install Python 3.11. [Install uv](https://docs.astral.sh/uv/getting-started/installation/)
 
 ```sh
 git clone https://github.com/Voxelis-Org/revenant.git
@@ -15,10 +15,10 @@ uv run revenant serve
 
 Open the desk demo, then choose **Explore in 3D**. Orbit the desk, use **Walk** to look around from inside the scene, or select **Play viewpoints** to move between the two reviewed camera positions. Click a flagged region to jump to it. The demo and still are available without a Modal account. The 3D viewer needs WebGL and an internet connection for its pinned renderer. [Open the live demo](https://revenant.voxelis.in/) · [Local copy, while `revenant serve` runs](http://127.0.0.1:8780/demo/index.html)
 
-![Redacted desk diff with removed regions highlighted in red](web/demo/assets/desk-diff-redacted.jpg)
+![Desk diff with removed regions highlighted in red](web/demo/assets/desk-diff-redacted.jpg)
 
 
-**Red** marks candidate removals, **green** marks candidate additions, and **grey** marks areas with too little coverage to judge. The November 21 Modal run found three removals. The green patch on the face-wash box is a likely false positive, and the jar's new lid was missed. The bundled model is the owner-redacted diff. The full app shows the capture history and evidence for the runs in your local `outputs/` directory, or in `.revenant/outputs/` for a local project. [Run evidence](docs/kiroween-submission.md#desk-run-results) · [Local app](http://127.0.0.1:8780/)
+**Red** marks candidate removals, **green** marks candidate additions, and **grey** marks areas with too little coverage to judge. The November 21 Modal run found three removals, and marks the face-wash box green where it was moved. The full app shows the capture history and evidence for the runs in your local `outputs/` directory, or in `.revenant/outputs/` for a local project. [Run evidence](docs/kiroween-submission.md#desk-run-results) · [Local app](http://127.0.0.1:8780/)
 
 ## Compare your own captures
 

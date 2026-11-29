@@ -51,8 +51,8 @@ KNOWN_LABELS: dict[tuple[str, str], dict[tuple[str, int], tuple[str, str]]] = {
         ("removed", 4329): ("Booklet", "The yellow booklet at the back of the drawer."),
         ("removed", 3911): ("MOTI box", "The red box that sat on the jar at the left."),
         ("added", 3453): (
-            "Face-wash box (likely false positive)",
-            "Part of the face-wash box, which did not change: most likely a false positive.",
+            "Face-wash box (moved)",
+            "The face-wash box, moved a little between the videos: green where it now stands.",
         ),
     },
 }

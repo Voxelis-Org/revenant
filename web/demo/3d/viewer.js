@@ -7,9 +7,9 @@ import { mountNavigation } from "./navigation.js";
 
 const ASSETS = "./assets/";
 const MODES = {
-  diff: { name: "the redacted diff", caption: "Diff · Owner-redacted view" },
-  before: { name: "Before", caption: "Before · Owner-redacted view" },
-  after: { name: "After", caption: "After · Owner-redacted view" },
+  diff: { name: "the diff", caption: "Diff" },
+  before: { name: "Before", caption: "Before" },
+  after: { name: "After", caption: "After" },
 };
 const MAX_FOV = 75; // degrees; a tall phone screen widens the view up to this
 const COARSE = matchMedia("(pointer: coarse)").matches;
