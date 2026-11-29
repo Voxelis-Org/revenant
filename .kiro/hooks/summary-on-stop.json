@@ -1,0 +1,12 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "summary-on-stop",
+      "description": "Record the time and git diff --stat in outputs/sessions.log (git-ignored) when a session stops",
+      "trigger": "Stop",
+      "action": { "type": "command", "command": "bash scripts/hooks/summary_on_stop.sh" },
+      "timeout": 20
+    }
+  ]
+}

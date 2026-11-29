@@ -13,8 +13,8 @@ The PLYs are never read on this Mac (AGENTS.md rule 3); only the local diff.json
 and the older commit's scene/sparse/0 (a few MB) are. If the PLYs are not on the volume the
 script stops: it never uploads them. `--meta-only` rewrites the two JSON files without Modal.
 
-Existing .splat files can be replaced with `--overwrite`. The owner edits the drafts in
-SuperSplat and copies the reviewed exports into the demo under their `-redacted.splat` names.
+Existing .splat files can be replaced with `--overwrite`. Drafts are reviewed in
+SuperSplat, and the approved exports go into the demo under their `-redacted.splat` names.
 """
 
 from __future__ import annotations

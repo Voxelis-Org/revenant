@@ -19,8 +19,8 @@ read-only and free. Use it instead of opening JSON under `outputs/` by hand.
   commits are kept.
 - Region sizes are in the reconstruction's own units, not metres (product.md: out of scope).
 - The desk run test2-a -> test2-b found three removals (oil bottle, MOTI box, booklet); its one
-  added region is the face-wash box, which the owner moved a little between the videos (owner,
-  2026-11-29), and the jar's new lid was missed (docs/devlog.md). Say so when you present it.
+  added region is the face-wash box, which was moved a little between the videos (confirmed
+  after the run), and the jar's new lid was missed (docs/devlog.md). Say so when you present it.
 - "Caution hints" in `what_changed` are unmeasured rules of thumb: pass them on as "may", and
   remember none firing (as on the desk run) does not make a region certain.
 - Numbers from a real run are "measured"; numbers from tests with fakes are not (AGENTS.md 4).

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copy the owner-reviewed public demo into one folder: an allow-list, never all of web/demo.
+# Copy the reviewed public demo into one folder: an allow-list, never all of web/demo.
 # Used by scripts/deploy_demo.sh (Cloudflare, revenant.voxelis.in) and the Publish demo workflow
 # (GitHub Pages). Usage: scripts/stage_demo.sh <empty or new folder>
 set -euo pipefail

@@ -2,7 +2,7 @@
 
 Static checks only: no browser, no network, no Modal. GitHub Pages serves web/demo under a
 subpath, so every local reference must be relative. The .splat files may be replaced by the
-owner's SuperSplat exports, so only their shape is checked, never their content.
+reviewed SuperSplat exports, so only their shape is checked, never their content.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ IMPORT_MAP = {
         "https://cdn.jsdelivr.net/npm/@mkkellogg/gaussian-splats-3d@0.4.7/build/gaussian-splats-3d.module.js"
     ),
 }
-SPLATS = ("desk-diff-redacted.splat",)  # the owner's SuperSplat export; Before / After stay private
+SPLATS = ("desk-diff-redacted.splat",)  # the reviewed SuperSplat export; Before / After are not published
 # The download budget for GitHub Pages: ~24 MB asked (2026-11-29), with room.
 MAX_TOTAL_BYTES = 30_000_000
 
@@ -166,7 +166,7 @@ def test_regions_and_scene_json() -> None:
     regions = json.loads((ASSETS / "desk-regions.json").read_text())["regions"]
     assert [r["kind"] for r in regions] == ["removed", "removed", "removed", "added"]
     assert {r["label"] for r in regions[:3]} == {"Oil bottle", "Booklet", "MOTI box"}
-    assert regions[3]["label"] == "Face-wash box (moved)"  # the owner moved it between the videos
+    assert regions[3]["label"] == "Face-wash box (moved)"  # it was moved between the videos
     for r in regions:
         assert len(r["centre"]) == len(r["size"]) == 3
         assert all(lo <= c <= hi for lo, c, hi in zip(r["box_min"], r["centre"], r["box_max"], strict=True))

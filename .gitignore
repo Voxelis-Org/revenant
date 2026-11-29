@@ -32,3 +32,6 @@ dist/
 
 # .kiro/ is tracked on purpose (steering, specs, hooks). Do not ignore it.
 !.kiro/
+
+# Local editor and agent tooling
+.claude/

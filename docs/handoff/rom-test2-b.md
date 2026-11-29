@@ -1,9 +1,9 @@
 # Handoff: rom, test2-a → test2-b
 
-*An example of the `/shift-handoff` workflow (`.kiro/steering/shift-handoff.md`). An agent
-(Claude Opus 5.5 in Claude Code, 2026-11-29, not inside Kiro) wrote it from the `revenant` MCP
-tools' `what_changed` output and the ringed check sheets of the real desk run (Modal diff of
-2026-11-21). Object names come from the agent looking at the sheets; the numbers come from the run.*
+*An example of the `/shift-handoff` workflow (`.kiro/steering/shift-handoff.md`), written by an
+MCP client from the `revenant` tools' `what_changed` output and the ringed check sheets of the
+real desk run (Modal diff of 2026-11-21). Object names come from reading the sheets; the numbers
+come from the run.*
 
 **Removed**
 1. The amber oil bottle between the two roll-ons (region 1, 4,717 splats).
@@ -11,7 +11,7 @@ tools' `what_changed` output and the ringed check sheets of the real desk run (M
 3. The red MOTI soap box on the left (region 3, 3,911).
 
 **Added:** region 4 (green) is the face-wash box in its new place: it was moved a little
-between the videos (confirmed by the owner).
+between the videos (confirmed after the run).
 
 **Not checked:** 5,835 older splats the newer video never saw (grey).
 

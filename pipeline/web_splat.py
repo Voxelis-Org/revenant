@@ -40,7 +40,7 @@ class WebSplatSettings:
     """Budgets of the public demo's `.splat` files."""
 
     # Gaussians per file. Three files (diff, before, after) of 250,000 x 32 B = 8 MB each stay
-    # within the demo's ~24 MB download budget (owner's brief for GitHub Pages, 2026-11-29); the
+    # within the demo's ~24 MB download budget (the public demo's target); the
     # desk splats hold 841,571 to 864,312 Gaussians (outputs/_diffs/test2-a__test2-b/diff.json).
     budget: int = 250_000
     # diff.ply labels (pipeline.diff) written whatever the budget: added (green), removed (red)

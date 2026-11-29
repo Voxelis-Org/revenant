@@ -50,7 +50,7 @@ packages = ["pipeline", "infra", "api"]
 line-length = 120
 target-version = "py311"
 # Spec documents are not code: ruff 0.17 also formats Python blocks inside Markdown.
-extend-exclude = [".kiro/specs", ".claude/worktrees"]
+extend-exclude = [".kiro/specs"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP"]
