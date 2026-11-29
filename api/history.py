@@ -1,0 +1,432 @@
+"""Reading a place's history (spec `.kiro/specs/place-history`): `git log` and `git show` for a room.
+
+`change_summary` turns one Diff_Report into a Change_Summary, `place_log` lists a place newest
+first with the diff to each commit's predecessor, and `commit_card` condenses one commit's
+report. The `format_*` functions print them git-style for the terminal; the MCP server
+(`api.mcp`) sends the same text and dicts to an Agent, so both always say the same thing.
+
+Read-only: every file is read through `api.store`, nothing is written, no job is queued and
+neither `infra` nor `modal` is imported. Report fields are read defensively; a missing or
+wrongly typed field becomes None (Requirement 1.6), never an exception.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable, Sequence
+from datetime import datetime
+from pathlib import Path
+
+from api import store
+from api.common import ApiError, NotFound
+from pipeline.paths import COMMIT_NAME, NAME_JOIN, STEPS
+
+RANGE_SEP = ".."  # `revenant show older..newer`, as in `git diff a..b`
+KINDS = ("removed", "added")
+BAR_WIDTH = 30  # characters of the largest region's stat bar (git diff --stat uses up to ~50)
+WEB_APP = "http://127.0.0.1:8780"  # `revenant serve` default (pipeline/cli.py)
+
+# ANSI colours, git's: yellow commit names, red deletions, green insertions, dim notes.
+_SGR = {"commit": "33", "removed": "31", "added": "32", "dim": "2", "bold": "1"}
+
+Paint = Callable[[str, str], str]
+
+
+def _paint(color: bool) -> Paint:
+    if not color:
+        return lambda _style, text: text
+    return lambda style, text: f"\x1b[{_SGR[style]}m{text}\x1b[0m"
+
+
+# --- defensive readers ---------------------------------------------------------------------------
+
+
+def _num(v: object) -> float | int | None:
+    """`v` when it is a finite int or float (not a bool), else None."""
+    if isinstance(v, bool) or not isinstance(v, int | float):
+        return None
+    return v if math.isfinite(v) else None
+
+
+def _count(v: object) -> int | None:
+    n = _num(v)
+    return int(n) if n is not None else None
+
+
+def _dict(v: object) -> dict:
+    return v if isinstance(v, dict) else {}
+
+
+def _str(v: object) -> str | None:
+    return v if isinstance(v, str) else None
+
+
+def _vector(v: object) -> list[float] | None:
+    if not isinstance(v, list | tuple) or len(v) != 3:
+        return None
+    nums = [n for n in (_num(x) for x in v) if n is not None]
+    return [round(float(x), 2) for x in nums] if len(nums) == 3 else None
+
+
+def _regions(raw: object) -> list[dict]:
+    """Regions of a known kind, largest first (ties keep report order), numbered from 1."""
+    found = []
+    for i, r in enumerate(raw if isinstance(raw, list) else []):
+        if not isinstance(r, dict) or r.get("kind") not in KINDS:
+            continue
+        found.append((i, r))
+    found.sort(key=lambda item: (-(_count(item[1].get("gaussians")) or 0), item[0]))
+    return [
+        {
+            "n": n,
+            "kind": r["kind"],
+            "gaussians": _count(r.get("gaussians")),
+            "size": _vector(r.get("size")),
+            "centre": _vector(r.get("centre")),
+        }
+        for n, (_, r) in enumerate(found, 1)
+    ]
+
+
+# --- Change_Summary ------------------------------------------------------------------------------
+
+
+def change_summary(report: object) -> dict:
+    """The Change_Summary of one Diff_Report (Requirement 1). Pure; never raises."""
+    r = _dict(report)
+    raw_counts = _dict(r.get("counts"))
+    raw_rc = _dict(raw_counts.get("region_counts"))
+    counts = {
+        "added": _num(raw_counts.get("added")),
+        "removed": _num(raw_counts.get("removed")),
+        "unfilmed": _num(raw_counts.get("unfilmed")),
+        "same_share": _num(raw_counts.get("same_share")),
+        "region_counts": {k: _num(raw_rc.get(k)) for k in KINDS},
+    }
+    reg = _dict(r.get("registration"))
+    alignment = {
+        "newer_frames_placed": _count(_dict(reg.get("placed")).get("kept")),
+        "older_fit_error": _num(reg.get("rms_older_share")),
+        "newer_fit_error": _num(reg.get("rms_newer_share")),
+        "scale": _num(reg.get("scale")),
+        "inlier_share": _num(reg.get("inlier_share")),
+    }
+    status = _str(r.get("status"))
+    shown = status == "diff"
+    views = r.get("views")
+    summary = {
+        "older": _str(r.get("older")),
+        "newer": _str(r.get("newer")),
+        "status": status,
+        "reason": None if shown else _str(r.get("reason")),
+        "counts": counts,
+        "alignment": alignment,
+        "regions": _regions(raw_counts.get("regions")) if shown else [],
+        "views": [v for v in views if isinstance(v, str)] if isinstance(views, list) else [],
+        "seconds": _num(r.get("seconds")),
+        "older_run": _str(r.get("older_run")),
+    }
+    summary["headline"] = headline(summary)
+    return summary
+
+
+def region_views(root: Path, summary: dict) -> dict[str, list[dict]]:
+    """Where each Region's centre falls in each check sheet: {sheet: [{"n", "kind", "x", "y"}]},
+    x and y as fractions of one sheet tile (0 at the left / top). Sets each Region's `in_views`.
+
+    The sheets are rendered from the older commit's own cameras (infra/modal/app.py
+    `render_views`), in the frame the Regions are measured in, so a pinhole projection of the
+    centre lands on the region. "In view" is not "visible": something nearer the camera can hide
+    it. Empty, with `in_views` left out, when the older commit's camera solve is missing or comes
+    from another run than the diff's (its cameras would not match the sheets)."""
+    older, views, regions = summary.get("older"), summary.get("views") or [], summary.get("regions") or []
+    if not older or not views or not regions:
+        return {}
+    try:
+        run_id = store.commit_summary(root, older).get("run_id")
+        if summary.get("older_run") and run_id != summary["older_run"]:
+            return {}
+        from pipeline.scene import read_scene  # numpy only; read here so plain summaries stay cheap
+
+        scene = read_scene(Path(root) / older / "scene")
+    except (OSError, ValueError, ApiError):
+        return {}
+    index = {name.rsplit(".", 1)[0]: i for i, name in enumerate(scene.names)}
+    marks: dict[str, list[dict]] = {}
+    for g in regions:
+        g["in_views"] = []
+    for view in views:
+        i = index.get(view.rsplit(".", 1)[0])
+        if i is None:
+            continue
+        w2c, k = scene.world_to_cam[i], scene.K[i]
+        width, height = float(scene.sizes[i][0]), float(scene.sizes[i][1])
+        for g in regions:
+            if g["centre"] is None:
+                continue
+            x_cam = w2c[:3, :3] @ g["centre"] + w2c[:3, 3]
+            if x_cam[2] <= 0:
+                continue  # behind the camera
+            u, v = (k @ x_cam)[:2] / x_cam[2]
+            x, y = u / width, v / height
+            if 0 <= x < 1 and 0 <= y < 1:
+                marks.setdefault(view, []).append({"n": g["n"], "kind": g["kind"], "x": float(x), "y": float(y)})
+                g["in_views"].append(view)
+    return marks
+
+
+def _region_total(s: dict, kind: str) -> int | None:
+    if s["regions"]:
+        return sum(1 for g in s["regions"] if g["kind"] == kind)
+    n = s["counts"]["region_counts"].get(kind)
+    return int(n) if n is not None else None
+
+
+def _plural(n: int | None, word: str) -> str:
+    if n is None:
+        return f"? {word}s"
+    return f"{n:,} {word}" if n == 1 else f"{n:,} {word}s"
+
+
+def headline(s: dict, paint: Paint | None = None) -> str:
+    """One sentence: removed and added region counts, unfilmed splats, unchanged share. "Removed"
+    names only removed Regions; unfilmed splats are never called removed (Requirement 1.4)."""
+    p = paint or _paint(False)
+    if s["status"] != "diff":
+        reason = s["reason"] or "the reason was not recorded"
+        return f"No diff shown: {reason}. Both commits are kept."
+    parts = [
+        p("removed", _plural(_region_total(s, "removed"), "removed region"))
+        + ", "
+        + p("added", _plural(_region_total(s, "added"), "added region"))
+    ]
+    unfilmed, same = s["counts"]["unfilmed"], s["counts"]["same_share"]
+    if unfilmed is not None:
+        parts.append(p("dim", f"{int(unfilmed):,} older splats unfilmed by the newer video"))
+    if same is not None:
+        parts.append(f"{100 * same:.1f} % of the judged surface unchanged")
+    return "; ".join(parts) + "."
+
+
+# --- Place_Log, commit card, ranges --------------------------------------------------------------
+
+
+def place_log(root: Path, place: str) -> dict:
+    """The Place_Log of `place`, newest commit first (Requirement 2). Each commit after the base
+    carries `diff`, the Change_Summary against the commit just before it, when that diff exists.
+
+    BadRequest for a bad name; NotFound for a missing or damaged manifest (from `api.store`)."""
+    detail = store.read_place(root, place)
+    pairs = {(d["older"], d["newer"]) for d in detail["diffs"]}
+    entries = []
+    previous = None
+    for i, c in enumerate(detail["commits"]):
+        diff = None
+        if previous is not None and (previous, c["name"]) in pairs:
+            try:
+                diff = change_summary(store.diff_report(root, previous, c["name"]))
+                diff["older"], diff["newer"] = previous, c["name"]  # a report may omit its names
+            except NotFound:  # removed between the two reads
+                diff = None
+        entries.append(
+            {
+                "name": c["name"],
+                "status": c["status"],
+                "gaussians": c.get("cleaned_gaussians"),
+                "started_at": c.get("started_at"),
+                "video_name": c.get("video_name"),
+                "base": i == 0,
+                "diff": diff,
+            }
+        )
+        previous = c["name"]
+    entries.reverse()
+    return {"place": detail["place"], "base": detail["base"], "created_at": detail["created_at"], "commits": entries}
+
+
+def latest_pair(root: Path, place: str) -> tuple[str, str] | None:
+    """(older, newer) of the newest consecutive pair of `place` that has a Diff_Report, or None."""
+    for entry in place_log(root, place)["commits"]:
+        if entry["diff"] is not None:
+            return entry["diff"]["older"], entry["name"]
+    return None
+
+
+def commit_card(root: Path, commit: str) -> dict:
+    """One commit's report condensed: status, video, frames, cameras, splat and step seconds.
+
+    BadRequest for a bad name; NotFound when the commit has no report."""
+    r = store.commit_report(root, commit)
+    steps = _dict(r.get("steps"))
+    failure = _dict(r.get("failure"))
+    return {
+        "name": commit,
+        "place": store.place_of(root, commit),
+        "status": _str(r.get("status")) or "pending",
+        "simulated": r.get("simulated") if isinstance(r.get("simulated"), bool) else None,
+        "failure": {"stage": _str(failure.get("stage")), "description": _str(failure.get("description"))}
+        if failure
+        else None,
+        "run_id": _str(r.get("run_id")),
+        "started_at": _str(r.get("started_at")),
+        "finished_at": _str(r.get("finished_at")),
+        "video_name": _str(r.get("video_name")),
+        "duration_s": _num(r.get("duration_s")),
+        "decoded_frames": _count(r.get("decoded_frames")),
+        "selected_frames": _count(r.get("selected_frames")),
+        "placed_images": _count(r.get("placed_images")),
+        "kept_images": _count(r.get("kept_images")),
+        "trained_gaussians": _count(r.get("trained_gaussians")),
+        "cleaned_gaussians": _count(r.get("cleaned_gaussians")),
+        "has_splat": bool(r.get("has_splat")),
+        "steps": {
+            step: {
+                "seconds": _num(_dict(steps.get(step)).get("seconds")),
+                "earlier_run": bool(_dict(steps.get(step)).get("from_earlier_run")),
+            }
+            for step in STEPS
+        },
+    }
+
+
+def parse_range(text: object) -> tuple[str, str]:
+    """`older..newer` as (older, newer); ValueError unless both are different Commit_Names
+    without `__` (diff folders join two names with it)."""
+    if not isinstance(text, str) or RANGE_SEP not in text:
+        raise ValueError(f"expected <older>{RANGE_SEP}<newer>, got {text!r}")
+    older, _, newer = text.partition(RANGE_SEP)
+    for name in (older, newer):
+        if COMMIT_NAME.fullmatch(name) is None or NAME_JOIN in name:
+            raise ValueError(f"commit names must match {COMMIT_NAME.pattern} without {NAME_JOIN!r}, got {name!r}")
+    if older == newer:
+        raise ValueError(f"a range needs two different commits, got {text!r}")
+    return older, newer
+
+
+# --- text ----------------------------------------------------------------------------------------
+
+
+def _when(stamp: object) -> str:
+    text = _str(stamp)
+    if not text:
+        return "unknown"
+    try:
+        return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").strftime("%Y-%m-%d %H:%M UTC")
+    except ValueError:
+        return text
+
+
+def _fmt(v: object, spec: str = ",", suffix: str = "") -> str:
+    n = _num(v)
+    return "?" if n is None else f"{n:{spec}}{suffix}"
+
+
+def _pct(v: object) -> str:
+    n = _num(v)
+    return "?" if n is None else f"{100 * n:.1f} %"
+
+
+def format_summary(
+    s: dict, *, color: bool = False, views: Sequence[Path | str] = (), web_url: str | None = None
+) -> str:
+    """A Change_Summary as `git diff --stat` would print it: a header, the alignment, one line per
+    Region with a bar of `-` (removed) or `+` (added) scaled to the largest, and a total line."""
+    p = _paint(color)
+    pair = f"{s['older'] or '?'}{RANGE_SEP}{s['newer'] or '?'}"
+    lines = [p("commit", f"diff {pair}")]
+    if s["status"] != "diff":
+        lines += [headline(s, p), "Open each commit on its own to see it in 3D."]
+        return "\n".join(lines) + "\n"
+    a = s["alignment"]
+    lines.append(
+        f"Aligned: {_fmt(a['newer_frames_placed'])} newer frames placed in the older frame, "
+        f"fit error {_pct(a['older_fit_error'])} / {_pct(a['newer_fit_error'])}, "
+        f"scale {_fmt(a['scale'], '.3f')}, {_pct(a['inlier_share'])} inliers"
+    )
+    lines += ["", "    " + headline(s, p), ""]
+    regions = s["regions"]
+    if regions:
+        top = max(g["gaussians"] or 0 for g in regions) or 1
+        width = max(len(f"{g['gaussians'] or 0:,}") for g in regions)
+        for g in regions:
+            n = g["gaussians"] or 0
+            bar = ("-" if g["kind"] == "removed" else "+") * max(1, round(BAR_WIDTH * n / top))
+            size = " × ".join(f"{x:.2f}" for x in g["size"]) if g["size"] else "?"
+            note = f"size {size}"
+            if g.get("in_views"):
+                note += " · in sheets " + ", ".join(v.rsplit(".", 1)[0] for v in g["in_views"])
+            pad = " " * (BAR_WIDTH - len(bar))
+            lines.append(
+                f" region {g['n']:<2} {g['kind']:<7} | {n:>{width},} {p(g['kind'], bar)}{pad}  {p('dim', note)}"
+            )
+    else:
+        lines.append(" no changed region passed the cluster filter")
+    c = s["counts"]
+    lines.append(
+        f" {_plural(len(regions), 'region')} changed, "
+        + p("added", f"{_fmt(c['added'])} splats added(+)")
+        + ", "
+        + p("removed", f"{_fmt(c['removed'])} splats removed(-)")
+        + ", "
+        + p("dim", f"{_fmt(c['unfilmed'])} unfilmed")
+    )
+    if views:
+        lines += ["", f"Check sheets ({len(views)}):"] + [f"    {v}" for v in views]
+    if web_url:
+        lines += ["", f"3D: {web_url}  (start `revenant serve` first)"]
+    return "\n".join(lines) + "\n"
+
+
+def format_log(log: dict, *, color: bool = False) -> str:
+    """A Place_Log as `git log` prints a branch: newest first, the diff to the predecessor indented."""
+    p = _paint(color)
+    commits = log["commits"]
+    lines = [p("bold", f"place {log['place']}") + f" · {_plural(len(commits), 'commit')} · base {log['base'] or '-'}"]
+    for c in commits:
+        tag = " (base)" if c["base"] else ""
+        lines += [
+            "",
+            p("commit", f"commit {c['name']}") + tag,
+            f"Status: {c['status']} · {_fmt(c['gaussians'])} splats",
+            f"Built:  {_when(c['started_at'])}",
+            f"Video:  {c['video_name'] or '?'}",
+        ]
+        d = c["diff"]
+        if d is not None:
+            lines += ["", f"    {d['older']}{RANGE_SEP}{c['name']}: " + headline(d, p)]
+    return "\n".join(lines) + "\n"
+
+
+def format_commit(card: dict, *, color: bool = False) -> str:
+    """One commit card as `git show --stat` prints a commit header."""
+    p = _paint(color)
+    status = card["status"]
+    if card["simulated"] is True:
+        status += " (simulated: fakes stood in for real tools)"
+    elif card["simulated"] is False:
+        status += " (real run)"
+    steps = " · ".join(
+        f"{step} {_fmt(rec['seconds'], '.1f', ' s')}" + (" (earlier run)" if rec["earlier_run"] else "")
+        for step, rec in card["steps"].items()
+    )
+    lines = [
+        p("commit", f"commit {card['name']}") + (f" (place {card['place']})" if card["place"] else ""),
+        f"Status: {status}",
+        f"Built:  {_when(card['started_at'])} to {_when(card['finished_at'])}",
+        f"Video:  {card['video_name'] or '?'} · {_fmt(card['duration_s'], '.1f', ' s')} · "
+        f"{_fmt(card['decoded_frames'])} frames decoded",
+        f"Frames: {_fmt(card['selected_frames'])} selected · {_fmt(card['placed_images'])} placed · "
+        f"{_fmt(card['kept_images'])} kept",
+        f"Splat:  {_fmt(card['trained_gaussians'])} trained · {_fmt(card['cleaned_gaussians'])} after cleanup",
+        f"Steps:  {steps}",
+        f"Run:    {card['run_id'] or '?'}",
+    ]
+    if card["failure"]:
+        f = card["failure"]
+        lines.append(p("removed", f"Failed: {f['stage'] or '?'}: {f['description'] or '?'}"))
+    return "\n".join(lines) + "\n"
+
+
+def diff_web_url(older: str, newer: str) -> str:
+    """The web app's page for the diff (docs/web.md: /d/<older>/<newer>)."""
+    return f"{WEB_APP}/d/{older}/{newer}"

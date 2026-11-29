@@ -1,0 +1,38 @@
+name: Publish demo
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/configure-pages@v5
+      - name: Stage reviewed demo files
+        run: |
+          demo="$RUNNER_TEMP/revenant-demo"
+          mkdir -p "$demo/assets" "$demo/3d/assets"
+          cp web/demo/index.html web/demo/demo.css "$demo/"
+          cp web/demo/assets/desk-diff-redacted.jpg "$demo/assets/"
+          cp web/demo/3d/index.html web/demo/3d/viewer.css web/demo/3d/viewer.js "$demo/3d/"
+          cp web/demo/3d/assets/desk-diff-redacted.splat web/demo/3d/assets/desk-scene.json \
+            web/demo/3d/assets/desk-regions.json "$demo/3d/assets/"
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: ${{ runner.temp }}/revenant-demo
+      - uses: actions/deploy-pages@v4
+        id: deployment

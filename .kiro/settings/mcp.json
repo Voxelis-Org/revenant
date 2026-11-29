@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "revenant": {
+      "command": "uv",
+      "args": ["run", "--quiet", "revenant", "mcp"],
+      "disabled": false,
+      "autoApprove": ["list_places", "place_log", "show_commit", "what_changed", "check_sheet", "capture_advice"]
+    }
+  }
+}

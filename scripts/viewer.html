@@ -118,8 +118,17 @@ async function firstCamera(commit) {
   const span = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) || 1;
   return { s, p, look: [p[0] + f[0], p[1] + f[1], p[2] + f[2]], span };
 }
+async function dropSplat() {
+  if (!viewer) return;
+  const v = viewer, r = v.renderer;
+  viewer = null;
+  // GaussianSplats3D 0.4.7 ends dispose() with document.body.removeChild(rootElement), which throws
+  // for a root inside the page (#view); everything is freed before that line (as in web/viewer.js).
+  try { await v.dispose(); } catch { /* see above */ }
+  try { if (r) r.forceContextLoss(); } catch { /* the context is gone already */ }
+}
 async function showSplat(url, cam, label) {
-  if (viewer) { await viewer.dispose(); viewer = null; }
+  await dropSplat();
   $("#view").innerHTML = "";
   flySpeed = 0.25 * (cam.span || 1); // the camera path's size per 4 s
   const GS = await import("@mkkellogg/gaussian-splats-3d");

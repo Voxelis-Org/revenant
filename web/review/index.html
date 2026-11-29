@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Review evidence · Revenant</title>
+  <link rel="stylesheet" href="../demo/demo.css">
+  <link rel="stylesheet" href="./review.css">
+  <script src="../demo/wipe.js" defer></script>
+  <script type="module" src="./review.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="wordmark" href="/"><span class="mark" aria-hidden="true"></span>Revenant</a>
+      <nav aria-label="Comparison">
+        <a href="/" id="back-to-diff" hidden>Open in 3D ↗</a>
+        <a href="/demo/index.html">Desk demo</a>
+      </nav>
+    </div>
+  </header>
+  <main class="wrap review">
+    <header class="review-head">
+      <h1>Review evidence</h1>
+      <p class="run-label" id="pair"></p>
+    </header>
+    <p class="review-status" id="report-status" role="status">Loading comparison…</p>
+    <section class="comparison" id="comparison" aria-label="Matched camera evidence" hidden>
+      <figure class="view">
+        <div class="view-top">
+          <h2>Matched camera</h2>
+          <span class="run-label" id="frame-number"></span>
+        </div>
+        <p class="review-status" id="frame-status" role="status"></p>
+        <div class="image-well sheet-well" id="sheet-well" hidden>
+          <div class="sheet-tile" id="sheet-tile" data-tile="after"><img id="sheet-image" alt=""></div>
+          <div class="sheet-tile wipe-overlay" id="sheet-overlay" data-tile="before"><img id="sheet-before" alt=""></div>
+          <div class="wipe-divider" id="sheet-divider" aria-hidden="true"></div>
+          <span class="image-label" id="sheet-label">Before</span>
+          <span class="image-label image-label-right" id="sheet-after-label">After</span>
+        </div>
+        <figcaption id="sheet-description"></figcaption>
+      </figure>
+      <div class="inspect">
+        <form id="review-controls" autocomplete="off">
+          <label class="review-field">Camera frame <select name="camera"></select></label>
+          <fieldset>
+            <legend>Compare captures</legend>
+            <div class="choices">
+              <label><input type="radio" name="layer" value="source"><span>Source</span></label>
+              <label><input type="radio" name="layer" value="wipe" checked><span>Wipe</span></label>
+              <label><input type="radio" name="layer" value="diff"><span>Diff</span></label>
+            </div>
+          </fieldset>
+          <label class="wipe-range" id="review-wipe-control">Before and after split
+            <input type="range" name="split" min="0" max="100" value="50">
+          </label>
+          <label class="review-field">Handoff note
+            <textarea name="note" rows="4" maxlength="1500" placeholder="What changed? What needs another look?"></textarea>
+          </label>
+          <button type="button" id="download-evidence" disabled>Download evidence</button>
+          <p class="review-status" id="download-status" role="status"></p>
+        </form>
+        <dl class="legend" aria-label="Diff colors">
+          <div><dt><i class="removed"></i> Removed</dt><dd>Flagged as gone in the newer capture.</dd></div>
+          <div><dt><i class="added"></i> Added</dt><dd>Flagged as new in the newer capture.</dd></div>
+          <div><dt><i class="unfilmed"></i> Unfilmed</dt><dd>Too little coverage to judge.</dd></div>
+        </dl>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

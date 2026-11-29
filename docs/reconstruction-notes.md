@@ -42,6 +42,10 @@ extension builds, and install `wheel` explicitly for `--no-build-isolation` buil
 - Fail with capture advice when fewer than 20 frames, or under 50 %, are placed.
 - `image_undistorter --output_type COLMAP` writes `sparse/*.bin`; move them to `sparse/0/`.
 - Per-tool timeout about 20 min; a 450-frame room took about 5 min to map, matching dominates.
+- The camera report estimates up from the solved cameras' picture-up axes. If they agree and
+  the highest sampled ray is below 40° above that inferred horizon, the CLI and commit page
+  suggest filming an overlapping pass with the phone angled up. This estimate uses camera poses
+  alone and cannot establish whether a particular surface is visible.
 
 ## Solve check (loose stretches)
 
@@ -69,6 +73,46 @@ densification thresholds.
 - Stop and save before the function timeout; a 30k run once hit the limit and saved nothing.
 - Drop non-finite Gaussians when writing; normalise quaternions.
 
+## Optional geometry priors
+
+Use `revenant commit … --priors depth` to estimate depth on Modal with MoGe-2 ViT-B Normal.
+Each frame is calibrated to the COLMAP points that frame observed. The fit compares inverse
+depths robustly and keeps only frames with enough agreeing points. Missing pixels stay missing.
+The model source and weights are pinned, and the image verifies the checkpoint hash at build time.
+[MoGe API and model](https://github.com/microsoft/MoGe/blob/74fbce054ebed49800de42d0ad0e83495065719a/README.md)
+
+`--priors walls` adds a CPU pass for walls and other broad, flat surfaces. It finds connected
+planar patches without crossing depth or normal discontinuities, fits inverse depth along the
+camera rays, then tests nearby plane depths by projecting them into other frames. It compares the
+same visible pixels at the old and proposed depth. The proposal needs to improve agreement on
+high-pass image detail in two independent groups of views. Accepted patches preserve their
+original pixel coverage and move within a bounded depth range. If the wall pass finds no reliable
+correction, training uses the fitted depth. If no fitted depth is available, a commit uses SfM.
+
+Training seeds a limited number of coloured Gaussians from the accepted depth and fades out a
+robust rendered-depth loss during training. The train report shows the requested and applied
+method, fitted frames, accepted wall patches, seed Gaussians and supervised steps. Standard mode
+uses the original SfM path. For a diff, the newer capture is trained in the older coordinate frame
+using the geometry mode that the older commit actually used. If it cannot reach that mode, the diff
+reports the reason and keeps both commits available. [Registration and diff](registration-and-diff.md)
+
+The design draws on Voxelis-Kiroween's depth priors, back-projected seeds and multi-view walls
+branch. Revenant uses its own COLMAP scenes, a local planar search with held-out view checks,
+and geometry provenance for comparisons. The latest Voxelis wall changes use facet-only corrections
+and limit the warp to the score windows. Revenant likewise works on patches and bounds the sampled
+pixels and source views. [Voxelis depth priors](https://github.com/Voxelis-Org/Voxelis-Kiroween/commit/f8872f1c669e5c222d4b34e2864535a5b82b9e56) · [Voxelis walls branch](https://github.com/Voxelis-Org/Voxelis-Kiroween/commit/fd1cd07064c93b6466d792dc940297dee3ce21f2)
+
+## Other Voxelis improvements reviewed
+
+| Voxelis change | What it would change in Revenant |
+| --- | --- |
+| Shared `RADIAL` camera model and deadline-aware COLMAP | Useful candidates for a paired solve benchmark. Changing the lens model can move the camera solution and affect comparison quality. |
+| Fused SSIM and capped training resolution | Candidate speed and memory improvements for full training jobs. They require timing the build and training and checking the rendered geometry using the same footage. |
+| Skip the faint-opacity cutoff | Voxelis documented a faint white wall lost in run `20261125-182019-fb2b4a`. Revenant has a cell-based opacity guard and needs its own test before changing the cut. |
+| SOG compression and a recorded-camera tour | Relevant to larger web previews and rechecking evidence from known camera angles. The current public demo uses its reviewed `.splat` export. |
+
+Sources are the Voxelis camera model, lens settings, cleanup fix and viewer branches. [Camera solve](https://github.com/Voxelis-Org/Voxelis-Kiroween/commit/23b6e13c942fefbfa009be8f799a4bfcd3ce3d0f) · [Training configuration](https://github.com/Voxelis-Org/Voxelis-Kiroween/blob/64b097070e705437599b8c6ca01462c8eba90882/config.toml) · [Faint wall fix](https://github.com/Voxelis-Org/Voxelis-Kiroween/commit/5303849f56ffd83ce57c53e600b14e48a03b78f8) · [Camera tour](https://github.com/Voxelis-Org/Voxelis-Kiroween/commit/6281296e446092b698bfcf91ac314d112d402ae8)
+
 ## PLY layout
 
 Binary little-endian float32: `x y z nx ny nz f_dc_0..2 f_rest_0..44 opacity scale_0..2 rot_0..3`.
@@ -81,6 +125,15 @@ Opacity cut 0.005 (0.05 visibly thinned a room: many faint splats make up its su
 Keep faint splats where at least 8 stack in a cell and would take > 10 % of what it paints.
 Isolation: mean distance to 8 neighbours over 8x the median of theirs. Refuse a cleanup that
 removes over 70 %. Never crop by a global distance: it deletes real distant background.
+
+After those rules, keep only centres in at least two training cameras' image bounds. Check
+each camera's own PINHOLE intrinsics and pose in batches. Each splat uses its own training scene,
+including a splat trained after joint registration. The clean report records removals under
+`outside_capture`. The diff still uses rendered depth to distinguish actual scene changes from
+unfilmed areas.
+
+Voxelis-Kiroween's two-camera cleanup and upward capture feedback inspired these additions.
+Revenant implements them through its existing cameras and reports. [Two-camera cleanup](https://github.com/Voxelis-Org/Voxelis-Kiroween/commit/abc65cbdaca87814e0389475fca508ed62c80bc4) · [Upward capture feedback](https://github.com/Voxelis-Org/Voxelis-Kiroween/commit/a757d8990b0009e0bd236b91216a9bbdeb5321e5)
 
 ## Later: registration and diff
 

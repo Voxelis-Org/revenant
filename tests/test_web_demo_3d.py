@@ -1,0 +1,170 @@
+"""The public demo's 3D page (web/demo/3d/) and the helpers of scripts/export_web_splat.py.
+
+Static checks only: no browser, no network, no Modal. GitHub Pages serves web/demo under a
+subpath, so every local reference must be relative. The .splat files may be replaced by the
+owner's SuperSplat exports, so only their shape is checked, never their content.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import re
+from html.parser import HTMLParser
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from pipeline.web_splat import ROW_BYTES
+
+REPO = Path(__file__).resolve().parents[1]
+PAGE = REPO / "web" / "demo" / "3d"
+ASSETS = PAGE / "assets"
+IMPORT_MAP = {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
+    "@mkkellogg/gaussian-splats-3d": (
+        "https://cdn.jsdelivr.net/npm/@mkkellogg/gaussian-splats-3d@0.4.7/build/gaussian-splats-3d.module.js"
+    ),
+}
+SPLATS = ("desk-diff-redacted.splat",)  # the owner's SuperSplat export; Before / After stay private
+# The download budget for GitHub Pages: ~24 MB asked (2026-11-29), with room.
+MAX_TOTAL_BYTES = 30_000_000
+
+
+class Refs(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.refs: list[str] = []
+        self.import_maps: list[str] = []
+        self._map = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        a = dict(attrs)
+        self.refs += [v for k, v in a.items() if k in ("src", "href") and v]
+        if tag == "script" and a.get("type") == "importmap":
+            self._map = True
+            self.import_maps.append("")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "script":
+            self._map = False
+
+    def handle_data(self, data: str) -> None:
+        if self._map:
+            self.import_maps[-1] += data
+
+
+@pytest.fixture(scope="module")
+def page() -> Refs:
+    refs = Refs()
+    refs.feed((PAGE / "index.html").read_text())
+    return refs
+
+
+def test_import_map_is_the_web_apps_pinned_one(page: Refs) -> None:
+    assert len(page.import_maps) == 1
+    assert json.loads(page.import_maps[0]) == {"imports": IMPORT_MAP}
+
+
+def test_local_references_are_relative_and_exist(page: Refs) -> None:
+    local = [r for r in page.refs if not r.startswith(("https://", "#"))]
+    assert "../index.html" in local
+    for ref in local:
+        assert not ref.startswith("/"), f"{ref} is absolute; Pages serves the demo under a subpath"
+        assert (PAGE / ref).resolve().is_file(), ref
+
+
+def test_viewer_loads_only_relative_assets_that_exist() -> None:
+    js = (PAGE / "viewer.js").read_text()
+    assert 'const ASSETS = "./assets/";' in js
+    named = set(re.findall(r'"(desk-[a-z]+\.json)"', js))
+    assert named == {"desk-scene.json", "desk-regions.json"}
+    for name in named:
+        assert (ASSETS / name).is_file(), name
+    # splats are named only through desk-scene.json, and only reviewed (-redacted) ones load
+    assert "`desk-${mode}-redacted.splat`" in js
+    files = json.loads((ASSETS / "desk-scene.json").read_text())["files"]
+    assert {v["file"] for v in files.values()} == set(SPLATS)
+    for mode, entry in files.items():
+        assert entry["file"] == f"desk-{mode}-redacted.splat"
+        assert (ASSETS / entry["file"]).stat().st_size == entry["bytes"] == entry["gaussians"] * ROW_BYTES
+    assert "sharedMemoryForWorkers: false" in js  # Pages sends no COOP / COEP headers
+    assert "SceneFormat.Splat" in js
+    assert not re.search(r"""fetch\(\s*["'`]/""", js)
+
+
+def test_splat_files_are_whole_rows_within_the_budget() -> None:
+    sizes = [(ASSETS / name).stat().st_size for name in SPLATS]
+    assert all(size > 0 and size % ROW_BYTES == 0 for size in sizes), sizes
+    assert sum(sizes) <= MAX_TOTAL_BYTES
+
+
+def test_regions_and_scene_json() -> None:
+    regions = json.loads((ASSETS / "desk-regions.json").read_text())["regions"]
+    assert [r["kind"] for r in regions] == ["removed", "removed", "removed", "added"]
+    assert {r["label"] for r in regions[:3]} == {"Oil bottle", "Booklet", "MOTI box"}
+    assert "false positive" in regions[3]["label"]
+    for r in regions:
+        assert len(r["centre"]) == len(r["size"]) == 3
+        assert all(lo <= c <= hi for lo, c, hi in zip(r["box_min"], r["centre"], r["box_max"], strict=True))
+    scene = json.loads((ASSETS / "desk-scene.json").read_text())
+    assert abs(np.linalg.norm(scene["up"]) - 1) < 1e-3
+    assert [v["image"] for v in scene["viewpoints"]] == ["000606.jpg", "000087.jpg"]
+    assert scene["run"]["older_run"] == "20261121-083315-a0a434"
+
+
+def test_page_copy_is_honest() -> None:
+    html = (PAGE / "index.html").read_text()
+    for phrase in ("November 21, 2026", "likely a false positive", "new lid", "SuperSplat", "two phone videos"):
+        assert phrase.lower() in html.lower(), phrase
+
+
+# --- scripts/export_web_splat.py helpers ---------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def script():
+    spec = importlib.util.spec_from_file_location("export_web_splat", REPO / "scripts" / "export_web_splat.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _camera(up: np.ndarray, yaw: float, pitch: float, roll: float) -> np.ndarray:
+    """A world-to-camera matrix (COLMAP axes: x right, y down, z forward) for a camera turned by
+    `yaw` about `up`, tilted by `pitch` (negative looks down) and rolled by `roll` about its axis."""
+    a = np.cross(up, [1.0, 0.0, 0.0])
+    a /= np.linalg.norm(a)
+    b = np.cross(up, a)
+    forward = np.cos(pitch) * (np.cos(yaw) * a + np.sin(yaw) * b) + np.sin(pitch) * up
+    right = np.cross(forward, up)
+    right /= np.linalg.norm(right)
+    down = np.cross(forward, right)
+    right, down = np.cos(roll) * right + np.sin(roll) * down, -np.sin(roll) * right + np.cos(roll) * down
+    m = np.eye(4)
+    m[:3, :3] = np.stack([right, down, forward])
+    return m
+
+
+def test_world_up_recovers_up_from_nearly_roll_free_cameras(script) -> None:
+    rng = np.random.default_rng(0)
+    up = np.array([0.3, -0.8, 0.52])
+    up /= np.linalg.norm(up)
+    w2c = np.array(
+        [_camera(up, rng.uniform(-np.pi, np.pi), rng.uniform(-1.1, 0.2), rng.normal(0, 0.05)) for _ in range(60)]
+    )
+    assert np.allclose(-w2c[0, 1, :3] @ up, np.cos(np.arcsin(w2c[0, 2, :3] @ up)), atol=0.01)  # the camera's up
+    got = script.world_up(w2c)
+    assert np.degrees(np.arccos(np.clip(got @ up, -1, 1))) < 3
+
+
+def test_regions_json_labels_only_the_known_run(script) -> None:
+    diff = json.loads((REPO / "web" / "demo" / "3d" / "assets" / "desk-regions.json").read_text())
+    keys = ("kind", "gaussians", "centre", "size", "box_min", "box_max")
+    counts = {"regions": [{k: r[k] for k in keys} for r in diff["regions"]]}
+    known = script.regions_json("test2-a", "test2-b", {"counts": counts})
+    assert [r["label"] for r in known["regions"]] == [r["label"] for r in diff["regions"]]
+    other = script.regions_json("room-a", "room-b", {"counts": counts})
+    assert [r["label"] for r in other["regions"]] == ["Removed object"] * 3 + ["Added object"]

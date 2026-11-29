@@ -26,19 +26,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote
 
-import numpy as np
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from pipeline.colmap_io import read_model  # noqa: E402
+from api.store import commit_report, commit_sparse  # noqa: E402
 from pipeline.fsutil import inside  # noqa: E402
 from pipeline.paths import COMMIT_NAME, DIFFS_FOLDER, outputs_root  # noqa: E402
 
 DIFF_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}__[a-z0-9][a-z0-9_-]{0,63}$")
-STEPS = ("frames", "cameras", "train", "clean", "check")
-from pipeline.scene import camera_centres, quat_to_rotation  # noqa: E402
-
-MAX_POINTS = 60_000
 PAGE = (Path(__file__).with_name("viewer.html")).read_text
 
 
@@ -67,58 +61,6 @@ def diffs(root: Path) -> list[dict]:
                 continue
             out.append({"id": d.name, "older": r.get("older"), "newer": r.get("newer"), "status": r.get("status")})
     return out
-
-
-def report_json(commit_dir: Path) -> dict:
-    """report.json with step seconds filled from reports/<step>.json for reused steps."""
-    r = json.loads((commit_dir / "report.json").read_text())
-    for step in STEPS:
-        rec = (r.get("steps") or {}).get(step) or {}
-        f = commit_dir / "reports" / f"{step}.json"
-        if rec.get("seconds") is None and f.is_file():
-            try:
-                rec["seconds"] = json.loads(f.read_text()).get("seconds")
-                rec["from_earlier_run"] = True
-            except ValueError:
-                pass
-        r.setdefault("steps", {})[step] = rec
-    loss = None
-    f = commit_dir / "reports" / "train.json"
-    if f.is_file():
-        try:
-            loss = json.loads(f.read_text()).get("counts", {}).get("loss_log")
-        except ValueError:
-            pass
-    r["loss_log"] = loss
-    f = commit_dir / "reports" / "cameras.json"
-    try:
-        r["dropped_names"] = json.loads(f.read_text())["counts"]["solve_check"]["dropped_names"]
-    except (OSError, ValueError, KeyError, TypeError):
-        r["dropped_names"] = None
-    return r
-
-
-def sparse_json(commit_dir: Path) -> dict:
-    model = read_model(commit_dir / "scene" / "sparse" / "0")
-    xyz, rgb = model.points3d.xyz, model.points3d.rgb
-    if len(xyz) > MAX_POINTS:
-        keep = np.random.default_rng(0).choice(len(xyz), MAX_POINTS, replace=False)
-        xyz, rgb = xyz[keep], rgb[keep]
-    im = model.images
-    w2c = np.tile(np.eye(4), (len(im.ids), 1, 1))
-    w2c[:, :3, :3] = quat_to_rotation(im.qvec)
-    w2c[:, :3, 3] = im.tvec
-    centres = camera_centres(w2c)
-    forward = w2c[:, 2, :3]  # camera +z in world coordinates (row 2 of R)
-    order = np.argsort(im.names)
-    return {
-        "points": np.round(xyz, 4).ravel().tolist(),
-        "colors": rgb.ravel().tolist(),
-        "cameras": np.round(centres[order], 4).ravel().tolist(),
-        "forward": np.round(forward[order], 4).ravel().tolist(),
-        "names": [im.names[i] for i in order],
-        "total_points": int(len(model.points3d.xyz)),
-    }
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -177,9 +119,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_file(d / parts[2])
             if len(parts) == 3 and parts[0] == "api" and (d := self.commit_dir(parts[1])):
                 if parts[2] == "report":
-                    return self.send_json(report_json(d))
+                    return self.send_json(commit_report(self.root, d.name))
                 if parts[2] == "sparse":
-                    return self.send_json(sparse_json(d))
+                    return self.send_json(commit_sparse(self.root, d.name))
             if len(parts) >= 3 and parts[0] == "files" and (d := self.commit_dir(parts[1])):
                 target = d.joinpath(*parts[2:])
                 try:

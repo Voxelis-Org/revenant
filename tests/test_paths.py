@@ -71,7 +71,7 @@ def test_diff_dir_and_job_ids() -> None:
     from pipeline.paths import cameras_job_id, diff_dir, diff_job_id
 
     assert diff_dir(Path("/o"), "a", "b") == Path("/o/_diffs/a__b")
-    for bad in (("a", "a"), ("A", "b"), ("a", "../b")):
+    for bad in (("a", "a"), ("A", "b"), ("a", "../b"), ("a__x", "b"), ("a", "x__b")):
         with pytest.raises(ValueError):
             diff_dir(Path("/o"), *bad)
     assert cameras_job_id("ab" * 32) == "cam-" + "ab" * 8

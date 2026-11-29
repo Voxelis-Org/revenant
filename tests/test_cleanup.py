@@ -16,14 +16,55 @@ from hypothesis import event, given
 from hypothesis import strategies as st
 
 from pipeline import cleanup
+from pipeline.colmap_io import Cameras, write_model
 from pipeline.errors import StageError
 from pipeline.settings import CleanSettings
-from pipeline.splat_ply import GaussianArrays, iter_rows, read_layout, standard_names, write_splat
+from pipeline.splat_ply import GaussianArrays, iter_rows, read_layout, read_splat, standard_names, write_splat
 from pipeline.tools import scipy_kdtree
-from tests.fakes import RecordingKDTree, grid_splat
+from tests.fakes import RecordingKDTree, grid_splat, synthetic_model
 from tests.strategies import messy_splats
 
 CHUNKS = st.one_of(st.integers(1, 16), st.integers(1, 262_144))
+
+
+def test_capture_filter_checks_each_training_camera_and_preserves_order(tmp_path: Path) -> None:
+    trained, out, scene = tmp_path / "trained.ply", tmp_path / "clean.ply", tmp_path / "scene"
+    model = synthetic_model(["a.jpg", "b.jpg"], 64, 48, model_id=1)
+    model = dataclasses.replace(
+        model,
+        cameras=Cameras(
+            ids=np.array([1, 2], dtype=np.uint32),
+            model_ids=np.array([1, 1], dtype=np.int32),
+            widths=np.array([64, 64], dtype=np.uint64),
+            heights=np.array([48, 48], dtype=np.uint64),
+            params=[np.array([32.0, 24, 32, 24]), np.array([64.0, 24, 32, 24])],
+        ),
+        rigs=None,
+        frames=None,
+    )
+    model.images.camera_ids[1] = 2
+    model.images.tvec[1, 0] = -1
+    write_model(scene / "sparse" / "0", model)
+
+    splat = grid_splat(n_side=3)
+    splat.positions[:7] = [[-1, 0, 4], [3, 0, 4], [-2, 0, 4], [0, 0, 0], [0, 0, -4], [0, 4, 4], [0, -4, 4]]
+    splat.opacity[4] = -20  # the earlier faint rule takes precedence over outside_capture
+    write_splat(trained, splat)
+    settings = CleanSettings(chunk=3, isolation_factor=1e6)
+    counts = cleanup.clean_splat(trained, out, settings, scipy_kdtree, scene_dir=scene)
+    assert (counts.input, counts.kept, counts.faint, counts.isolated, counts.outside_capture) == (27, 22, 1, 0, 4)
+    expected = splat.positions[[0, 6, *range(7, 27)]]
+    np.testing.assert_array_equal(read_splat(out).positions, expected)
+
+    first = out.read_bytes()
+    large_chunk = dataclasses.replace(settings, chunk=27)
+    assert cleanup.clean_splat(trained, out, large_chunk, scipy_kdtree, scene_dir=scene) == counts
+    assert out.read_bytes() == first
+    with pytest.raises(StageError, match="cleanup would remove"):
+        cleanup.clean_splat(
+            trained, out, dataclasses.replace(settings, max_removed_share=0.1), scipy_kdtree, scene_dir=scene
+        )
+    assert out.read_bytes() == first
 
 
 def _run(trained: Path, out: Path, chunk: int, factory) -> tuple[str, object]:

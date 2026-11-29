@@ -32,10 +32,11 @@ still keeps the new commit's own splat and says why there is no diff.
 
 ## Build order
 
-1. **Reconstruction pipeline** (now): video to frames, cameras, trained splat, cleanup.
-2. Registration of a second commit into the first one's frame.
-3. Diff of two commits.
-4. API, then the web app (viewer with the diff overlay).
+1. **Reconstruction pipeline** (done): video to frames, cameras, trained splat, cleanup.
+2. Registration of a second commit into the first one's frame (done).
+3. Diff of two commits (done).
+4. API and web app (done: `revenant serve`, then http://127.0.0.1:8780/; docs/api.md, docs/web.md).
+5. Reading history (done): `revenant log` / `show`, and `revenant mcp` for Kiro's agent (docs/mcp.md).
 
 ## Out of scope for now
 

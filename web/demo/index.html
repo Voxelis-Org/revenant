@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="Revenant turns phone videos into a version history for a physical place. Explore a real spatial diff.">
+  <title>Revenant · Git for places</title>
+  <link rel="stylesheet" href="./demo.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="wordmark" href="./index.html"><span class="mark" aria-hidden="true"></span>Revenant</a>
+      <nav aria-label="About Revenant">
+        <a href="#method">How it works</a>
+        <a href="https://github.com/Voxelis-Org/revenant">Source <span aria-hidden="true">↗</span></a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="intro" aria-labelledby="title">
+      <h1 id="title">Git for places<span>.</span></h1>
+      <p>Film a space twice. Revenant aligns the two 3D captures and shows what changed in the place itself. Inspect a real run below.</p>
+    </section>
+
+    <section class="comparison" aria-labelledby="scene-title">
+      <figure class="view">
+        <div class="view-top">
+          <h2 id="scene-title">The desk drawer</h2>
+          <span class="run-label">test2-a <span aria-hidden="true">→</span> test2-b</span>
+        </div>
+        <div class="image-well">
+          <img src="./assets/desk-diff-redacted.jpg" fetchpriority="high"
+               alt="An overhead view of the redacted 3D desk diff. Red highlights places where objects were removed.">
+          <span class="image-label" aria-hidden="true">Diff · Overhead view</span>
+        </div>
+        <figcaption>Rendered from the model the owner edited in SuperSplat to remove private details.</figcaption>
+      </figure>
+
+      <div class="inspect">
+        <a class="launch-view" href="./3d/index.html">Explore in 3D <span aria-hidden="true">↗</span></a>
+        <p class="launch-hint">Orbit the model or jump straight to the locations the comparison flagged.</p>
+
+        <dl class="legend" aria-label="Diff colors">
+          <div><dt><i class="removed"></i> Removed</dt><dd>Surface seen in the first capture and found gone in the second.</dd></div>
+          <div><dt><i class="added"></i> Added</dt><dd>Surface found only in the newer capture.</dd></div>
+          <div><dt><i class="unfilmed"></i> Unfilmed</dt><dd>Too little coverage to judge what happened.</dd></div>
+        </dl>
+      </div>
+    </section>
+
+    <section class="evidence" aria-labelledby="evidence-title">
+      <div>
+        <h2 id="evidence-title">What the run found</h2>
+        <p>In two phone videos of the same desk drawer, the diff picked out three removed regions. The oil bottle, red box and booklet are visibly absent in the second capture.</p>
+        <p>The coverage check marked 5,835 splats from the older model as unfilmed.</p>
+      </div>
+      <div>
+        <h3>Where it struggled</h3>
+        <p>The green patch on the face-wash box is a likely false positive. A change to the jar lid went undetected.</p>
+        <p>The run counts describe the automated comparison before the owner’s redaction.</p>
+      </div>
+    </section>
+
+    <section class="evidence" id="method" aria-labelledby="method-title">
+      <div>
+        <h2 id="method-title">From video to spatial diff</h2>
+        <p>FFmpeg decodes the videos. Revenant selects frames, COLMAP solves the camera poses, and gsplat builds the 3D models. Revenant puts them in the same coordinate frame and uses rendered depth from both captures to test for changes.</p>
+        <p>Workshops and repair teams can use each capture as a commit, then revisit what changed across shifts.</p>
+      </div>
+      <div>
+        <h3>Run provenance</h3>
+        <dl class="provenance">
+          <div><dt>Before</dt><dd><code>20261121-083315-a0a434</code></dd></div>
+          <div><dt>After</dt><dd><code>20261120-181614-9ed048</code></dd></div>
+          <div><dt>Diff</dt><dd>Modal · November 21, 2026</dd></div>
+          <div><dt>Cameras</dt><dd><code>000087</code> and <code>000606</code></dd></div>
+        </dl>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap footer">
+    <span>Revenant · Kiroween 2026 · Frankenstein</span>
+    <a href="https://github.com/Voxelis-Org/revenant#compare-your-own-captures">Run with your own footage <span aria-hidden="true">↗</span></a>
+  </footer>
+</body>
+</html>

@@ -91,6 +91,8 @@ class Report:
     artifact: Artifact | None = None
     started_at: str = ""
     finished_at: str | None = None
+    capture_warning: str | None = None
+    outside_capture_gaussians: int | None = None
 
 
 def new_step_report(step: str, simulated: bool, *, video_sha256: str = "") -> StepReport:

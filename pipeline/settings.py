@@ -10,6 +10,7 @@ import dataclasses
 from dataclasses import dataclass
 
 GAUSSIAN_CAP = 3_000_000  # proposed, unmeasured; ~0.75 GB at SH 3 so an 8 GB Mac can clean it
+PRIOR_MODES = ("none", "depth", "walls")
 
 
 @dataclass(frozen=True)
@@ -39,6 +40,8 @@ class CameraSettings:
     min_kept: int = 20  # reported by earlier work
     min_kept_share: float = 0.5  # user request
     pose_tolerance: float = 1e-6  # Requirement 8.4
+    min_up_agreement: float = 0.8  # proposed confidence cutoff for estimating up from camera poses
+    min_upward_degrees: float = 40.0  # capture advice threshold from Voxelis-Kiroween
 
 
 @dataclass(frozen=True)
@@ -82,6 +85,37 @@ class TrainSettings:
     # Near plane as a share of the median SfM point depth (earlier work's site default 0.03;
     # gsplat's fixed 0.01 lets splats sit right in front of a camera).
     near_plane_share: float = 0.03
+    prior_mode: str = "none"  # learned priors are opt-in until validated on Revenant room captures
+    prior_weight: float = 0.08  # proposed log-depth loss weight; fades before the final training phase
+    prior_seed_cap: int = 4096  # proposed cap on additional starting points from calibrated depth
+
+
+@dataclass(frozen=True)
+class DepthSettings:
+    max_edge: int = 512  # Voxelis depth-prior resolution
+    model_detail: int = 5  # proposed MoGe-2 token budget on the optional Modal stage
+    min_points: int = 10  # Voxelis minimum SfM correspondences per frame
+    max_fit_error: float = 0.15  # Voxelis median relative depth error cutoff
+    budget_s: float = 420.0  # proposed limit for frame inference
+
+
+@dataclass(frozen=True)
+class WallSettings:
+    min_patch_pixels: int = 900  # proposed minimum connected planar area at prior resolution
+    normal_agreement: float = 0.97  # proposed neighbour and plane normal cosine threshold
+    depth_edge: float = 0.05  # proposed relative depth jump that bounds a patch
+    plane_residual: float = 0.05  # proposed 90th percentile maximum relative planar fit error
+    scales: tuple[float, ...] = (0.92, 0.96, 1.0, 1.04, 1.08)  # proposed depth search around the plane
+    max_change: float = 0.12  # proposed bound on the depth change of any updated pixel
+    max_sources: int = 8  # proposed near views evaluated for each patch
+    max_frame_gap: int = 24  # Voxelis temporal neighbourhood
+    min_view_gap: int = 2  # Voxelis avoids adjacent picks for independent evidence
+    min_samples: int = 64  # proposed paired samples required per source and candidate
+    max_samples: int = 2048  # proposed cap on scored pixels per patch
+    min_texture: float = 0.5  # proposed minimum high-pass standard deviation in luma levels
+    min_score_gain: float = 0.02  # proposed NCC gain required in both source groups
+    max_reprojection_error: float = 0.15  # Voxelis depth consistency for source views
+    budget_s: float = 180.0  # proposed bounded CPU wall pass before training
 
 
 @dataclass(frozen=True)
@@ -96,6 +130,7 @@ class CleanSettings:
     gaussian_cap: int = GAUSSIAN_CAP  # proposed, unmeasured (see GAUSSIAN_CAP)
     chunk: int = 262_144  # proposed, unmeasured
     memory_budget_bytes: int = 1_500_000_000  # proposed, unmeasured
+    min_camera_views: int = 2  # frustum coverage threshold from Voxelis-Kiroween
 
 
 @dataclass(frozen=True)

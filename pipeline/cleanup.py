@@ -1,11 +1,10 @@
-"""Cleaner: remove non-finite, faint and isolated Gaussians (Requirements 13.1-13.17).
+"""Cleaner: remove non-finite, faint, isolated and unsupported Gaussians (Requirement 13).
 
 Two streaming passes over `splat/trained.ply` (design: "Cleanup"). Pass A keeps, for the
 whole splat, only positions, opacities and per-Gaussian flags (13.12). The k-nearest
 queries go to an injected KD-tree in chunks (13.13). Pass B copies the kept rows of each
-chunk, in order, through `write_rows` (13.7, 13.14). Every rule is a per-point function of
-the positions, the opacities and two global medians, so the output does not depend on the
-chunk size (13.15).
+chunk, in order, through `write_rows` (13.7, 13.14). The rules use positions, opacities,
+global scene statistics and training cameras, so the output does not depend on chunk size (13.15).
 """
 
 from __future__ import annotations
@@ -16,7 +15,8 @@ from pathlib import Path
 
 import numpy as np
 
-from pipeline.errors import PlyFormatError, StageError
+from pipeline.errors import ColmapFormatError, PlyFormatError, StageError
+from pipeline.scene import TrainingScene, read_scene
 from pipeline.settings import CleanSettings
 from pipeline.splat_ply import SplatLayout, iter_rows, parse_header, read_layout, write_rows
 from pipeline.tools import KDTree, KDTreeFactory
@@ -32,11 +32,12 @@ class CleanCounts:
     nonfinite: int  # removed by criterion 1
     faint: int  # removed by criterion 2
     isolated: int  # removed by criterion 3
-    guard_kept: int  # faint Gaussians kept by the guard of criterion 4
+    guard_kept: int  # faint Gaussians that survive every rule thanks to the guard
     kept: int
     removed_share: float
     cell_edge: float
     median_mean_distance: float
+    outside_capture: int = 0  # removed after the other criteria
 
 
 @dataclass(frozen=True)
@@ -166,9 +167,51 @@ def _rows(trained: Path, layout: SplatLayout, chunk: int) -> Iterator[tuple[int,
         raise _unreadable(exc.message) from exc
 
 
-def clean_splat(trained: Path, out: Path, s: CleanSettings, kdtree_factory: KDTreeFactory) -> CleanCounts:
+def _drop_outside_capture(positions: np.ndarray, keep: np.ndarray, scene: TrainingScene, s: CleanSettings) -> int:
+    """Update kept centres by projecting them into the training cameras in bounded batches."""
+    matrices = scene.world_to_cam
+    sizes = scene.sizes
+    intrinsics = scene.K
+    usable = (
+        np.isfinite(matrices).all(axis=(1, 2))
+        & np.isfinite(intrinsics).all(axis=(1, 2))
+        & (intrinsics[:, 0, 0] > 0)
+        & (intrinsics[:, 1, 1] > 0)
+        & (sizes > 0).all(axis=1)
+    )
+    views = np.flatnonzero(usable)
+    if len(views) < s.min_camera_views:
+        raise StageError("clean", "too few valid training cameras to check capture coverage", ADVICE_MORE_VIEW)
+
+    removed = 0
+    for start in range(0, len(positions), s.chunk):
+        mask = keep[start : start + s.chunk]
+        candidates = np.flatnonzero(mask)
+        xyz = positions[start : start + s.chunk][candidates]
+        hits = np.zeros(len(candidates), dtype=np.int32)
+        pending = np.arange(len(candidates))
+        for view in views:
+            if not pending.size:
+                break
+            pose, k = matrices[view], intrinsics[view]
+            width, height = sizes[view]
+            x, y, z = (np.einsum("ij,kj->ik", xyz[pending], pose[:3, :3]) + pose[:3, 3]).T
+            # Compare homogeneous pixel coordinates to the frame edges before dividing by depth.
+            u, v = k[0, 0] * x + k[0, 2] * z, k[1, 1] * y + k[1, 2] * z
+            inside = (z > 0) & (u >= 0) & (u < width * z) & (v >= 0) & (v < height * z)
+            hits[pending[inside]] += 1
+            pending = pending[hits[pending] < s.min_camera_views]
+        mask[candidates[pending]] = False
+        removed += len(pending)
+    return removed
+
+
+def clean_splat(
+    trained: Path, out: Path, s: CleanSettings, kdtree_factory: KDTreeFactory, *, scene_dir: Path | None = None
+) -> CleanCounts:
     """Clean `trained` into `out` (atomic). Raises a clean Stage_Error and writes nothing on
-    a refused input (13.6, 13.9, 13.10, 13.17). Never writes to `trained`."""
+    a refused input (13.6, 13.9, 13.10, 13.17). Never writes to `trained`.
+    Pass the training scene to apply camera coverage. Standalone PLY cleanup can omit it."""
     trained, out = Path(trained), Path(out)
     layout = _read_layout(trained, s.gaussian_cap)
     n = layout.vertex_count
@@ -196,25 +239,36 @@ def clean_splat(trained: Path, out: Path, s: CleanSettings, kdtree_factory: KDTr
         raise StageError("clean", f"only {f} Gaussians have finite values", ADVICE_MORE_VIEW)
 
     m = clean_masks(positions, alpha, s, kdtree_factory)
-    del positions, alpha
+    del alpha
     r2 = m.faint & ~m.guarded
     r3 = ~r2 & m.isolated
-    guard_kept = int((m.faint & m.guarded & ~m.isolated).sum())
+    keep_finite = ~(r2 | r3)
+    outside_capture = 0
+    if scene_dir is not None and s.min_camera_views > 0:
+        try:
+            scene = read_scene(scene_dir)
+        except (ColmapFormatError, OSError) as exc:
+            raise StageError(
+                "clean", f"the training cameras could not be read: {exc}", "re-run the camera solve"
+            ) from exc
+        outside_capture = _drop_outside_capture(positions, keep_finite, scene, s)
+    del positions
+
     keep = finite.copy()
-    keep[finite] = ~(r2 | r3)
-    nonfinite, faint, isolated = n - f, int(r2.sum()), int(r3.sum())
+    keep[finite] = keep_finite
     kept = int(keep.sum())
-    removed_share = (nonfinite + faint + isolated) / n
+    removed_share = (n - kept) / n
     counts = CleanCounts(
         input=n,
-        nonfinite=nonfinite,
-        faint=faint,
-        isolated=isolated,
-        guard_kept=guard_kept,
+        nonfinite=n - f,
+        faint=int(r2.sum()),
+        isolated=int(r3.sum()),
+        guard_kept=int((m.guarded & keep_finite).sum()),
         kept=kept,
         removed_share=removed_share,
         cell_edge=m.cell_edge,
         median_mean_distance=m.median_mean_distance,
+        outside_capture=outside_capture,
     )
     if removed_share > s.max_removed_share:
         raise StageError(

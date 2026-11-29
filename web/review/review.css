@@ -1,0 +1,18 @@
+.review { padding-bottom: 36px; }
+.review-head { padding: clamp(22px, 5vw, 48px) 0 20px; }
+.review-head h1 { margin: 0 0 8px; font-size: clamp(34px, 6vw, 66px); line-height: 1; letter-spacing: -.052em; }
+.review-head p { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
+.review-status { color: var(--soft); }
+.review-status:empty { display: none; }
+#frame-status { padding-inline: 20px; }
+.review-field { display: grid; gap: 6px; margin-bottom: 20px; font-weight: 650; }
+.review-field select, .review-field textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); font: 14px/1.4 var(--sans); }
+.review-field textarea { resize: vertical; }
+.inspect button { margin-bottom: 20px; padding: 9px 12px; border: 1px solid var(--ember); border-radius: 6px; background: var(--ember); color: var(--bg); font: 650 14px var(--sans); cursor: pointer; }
+.inspect button:disabled { opacity: .45; cursor: default; }
+.inspect .review-status { margin-block: -10px 16px; font-size: 14px; }
+.sheet-well { aspect-ratio: 800 / 448; }
+.sheet-tile { position: absolute; inset: 0; overflow: hidden; }
+.sheet-tile img { position: absolute; width: 200%; height: 200%; max-width: none; left: 0; top: 0; }
+.sheet-tile[data-tile="before"] img, .sheet-tile[data-tile="diff"] img { left: -100%; }
+.sheet-tile[data-tile="after"] img, .sheet-tile[data-tile="diff"] img { top: -100%; }

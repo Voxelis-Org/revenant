@@ -1,0 +1,115 @@
+{
+  "older": "test2-a",
+  "newer": "test2-b",
+  "units": "scene units of the older commit's solve",
+  "regions": [
+    {
+      "id": 0,
+      "kind": "removed",
+      "label": "Oil bottle",
+      "note": "The amber bottle that stood between the two roll-ons.",
+      "gaussians": 4717,
+      "centre": [
+        1.8187,
+        1.7408,
+        1.9983
+      ],
+      "size": [
+        0.9942,
+        1.5973,
+        1.4273
+      ],
+      "box_min": [
+        1.3216,
+        0.9422,
+        1.2847
+      ],
+      "box_max": [
+        2.3158,
+        2.5395,
+        2.7119
+      ]
+    },
+    {
+      "id": 1,
+      "kind": "removed",
+      "label": "Booklet",
+      "note": "The yellow booklet at the back of the drawer.",
+      "gaussians": 4329,
+      "centre": [
+        1.903,
+        0.2333,
+        3.2022
+      ],
+      "size": [
+        0.8579,
+        1.6239,
+        1.1514
+      ],
+      "box_min": [
+        1.4741,
+        -0.5786,
+        2.6264
+      ],
+      "box_max": [
+        2.332,
+        1.0453,
+        3.7779
+      ]
+    },
+    {
+      "id": 2,
+      "kind": "removed",
+      "label": "MOTI box",
+      "note": "The red box that sat on the jar at the left.",
+      "gaussians": 3911,
+      "centre": [
+        -2.0637,
+        -0.0068,
+        2.5296
+      ],
+      "size": [
+        0.9165,
+        1.4051,
+        0.9072
+      ],
+      "box_min": [
+        -2.5219,
+        -0.7094,
+        2.076
+      ],
+      "box_max": [
+        -1.6054,
+        0.6958,
+        2.9832
+      ]
+    },
+    {
+      "id": 3,
+      "kind": "added",
+      "label": "Face-wash box (likely false positive)",
+      "note": "Part of the face-wash box, which did not change: most likely a false positive.",
+      "gaussians": 3453,
+      "centre": [
+        -0.1898,
+        0.3818,
+        2.6303
+      ],
+      "size": [
+        1.3606,
+        1.1828,
+        0.9305
+      ],
+      "box_min": [
+        -0.8701,
+        -0.2096,
+        2.165
+      ],
+      "box_max": [
+        0.4904,
+        0.9732,
+        3.0955
+      ]
+    }
+  ]
+}

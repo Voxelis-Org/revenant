@@ -65,9 +65,9 @@ def _video_sha(paths: RunPaths) -> str:
 def _run_clean(paths: RunPaths, settings: Settings, factory: KDTreeFactory, report: StepReport) -> None:
     s = settings.clean
     report.settings = settings_dict(s)
-    report.inputs = {"trained": "splat/trained.ply"}
+    report.inputs = {"trained": "splat/trained.ply", "scene_sparse": "scene/sparse/0"}
     report.memory_budget_bytes = s.memory_budget_bytes
-    counts = clean_splat(paths.trained, paths.clean, s, factory)
+    counts = clean_splat(paths.trained, paths.clean, s, factory, scene_dir=paths.scene)
     report.counts.update(dataclasses.asdict(counts))
 
 

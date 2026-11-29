@@ -23,6 +23,8 @@ def test_defaults_match_the_requirements_table() -> None:
     assert d.cameras.tie_points == 30
     assert d.cameras.min_kept == 20
     assert d.cameras.min_kept_share == 0.5
+    assert d.cameras.min_up_agreement == 0.8
+    assert d.cameras.min_upward_degrees == 40.0
     assert d.train.steps == 15_000
     assert d.train.gpu == "H100"
     assert d.train.time_budget_s == 3300.0
@@ -36,6 +38,7 @@ def test_defaults_match_the_requirements_table() -> None:
     assert d.clean.guard_share == 0.10
     assert d.clean.cell_edge_factor == 2.0
     assert d.clean.max_removed_share == 0.70
+    assert d.clean.min_camera_views == 2
     assert d.check.min_gaussians == 50_000
     assert d.check.rot_zero_norm == 1e-8
     assert s.GAUSSIAN_CAP == 3_000_000

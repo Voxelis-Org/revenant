@@ -162,6 +162,8 @@ def _counts_from_cameras(report: Report, counts: dict | None) -> None:
     report.placed_images = counts.get("placed")
     solve = counts.get("solve_check") or {}
     report.kept_images = solve.get("kept")
+    warning = counts.get("capture_warning")
+    report.capture_warning = warning if isinstance(warning, str) and warning else None
 
 
 class _Run:
@@ -274,6 +276,7 @@ class _Run:
         clean = self.child_step("clean")
         self.report.trained_gaussians = clean.get("input")
         self.report.cleaned_gaussians = clean.get("kept")
+        self.report.outside_capture_gaussians = clean.get("outside_capture")
         check = self.child_step("check")
         if check.get("ok") is not True:
             raise RuntimeError("the check child process exited with code 0 but did not accept the result")
@@ -426,19 +429,22 @@ def run_commit(
             run.cameras_step(selection)
 
         scene = paths.scene.absolute()
+        advice = (run.report.capture_warning,) if run.report.capture_warning else ()
         if req.until == "cameras":
             run.finish("cameras_done")
-            return RunOutcome(EXIT_OK, (f"cameras done: {scene}", f"report: {paths.report.absolute()}"), ())
+            return RunOutcome(EXIT_OK, (f"cameras done: {scene}", f"report: {paths.report.absolute()}", *advice), ())
 
         run.stage = "train"
         if not approved(env):  # the one Spend_Gate check of the run (9.1)
             run.finish("ready_to_train")
             again = f"{ENV_VAR}=1 uv run revenant commit {shlex.quote(req.video_arg)} --name {req.commit_name}"
-            return RunOutcome(EXIT_READY, (f"ready to train: {scene}", f"to continue: {again}"), ())
+            if settings.train.prior_mode != "none":
+                again += f" --priors {shlex.quote(settings.train.prior_mode)}"
+            return RunOutcome(EXIT_READY, (f"ready to train: {scene}", f"to continue: {again}", *advice), ())
 
         lines = run.remote_steps()
         run.finish("completed")
-        return RunOutcome(EXIT_OK, lines, ())
+        return RunOutcome(EXIT_OK, (*lines, *advice), ())
     except Exception as exc:
         run.report.failure = _failure_record(run.stage, exc)
         run.finish("failed")

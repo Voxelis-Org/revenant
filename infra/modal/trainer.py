@@ -15,7 +15,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from pipeline.scene import TrainingScene, scene_extent
-from pipeline.settings import TrainSettings
+from pipeline.settings import PRIOR_MODES, TrainSettings
 from pipeline.splat_ply import GaussianArrays
 
 STOP_LENGTH = "training length"
@@ -49,6 +49,9 @@ class TrainPlan:
     init_opacity: float = 0.1
     init_scale_factor: float = 1.0
     near_plane: float = 0.01  # absolute, scene units
+    prior_mode: str = "none"
+    prior_weight: float = 0.08
+    prior_seed_cap: int = 4096
 
 
 def densification_end(steps: int, max_end: int = 15_000, share: float = 0.9) -> int:
@@ -215,6 +218,8 @@ def make_plan(settings: Mapping, scene: TrainingScene) -> TrainPlan:
     t = TrainSettings(**dict(settings))
     if t.steps < 1:
         raise ValueError(f"the training length must be at least 1 step, got {t.steps}")
+    if t.prior_mode not in PRIOR_MODES or not 0 <= t.prior_weight <= 1 or t.prior_seed_cap < 0:
+        raise ValueError("invalid depth prior mode, loss weight, or seed cap")
     if len(scene.names) == 0:
         raise ValueError("the scene has no images")
     if len(scene.points_xyz) == 0:
@@ -239,6 +244,9 @@ def make_plan(settings: Mapping, scene: TrainingScene) -> TrainPlan:
         init_opacity=t.mcmc_init_opacity if mcmc else INIT_OPACITY,
         init_scale_factor=t.mcmc_init_scale if mcmc else 1.0,
         near_plane=float(near),
+        prior_mode=t.prior_mode,
+        prior_weight=t.prior_weight,
+        prior_seed_cap=t.prior_seed_cap,
         steps=t.steps,
         time_budget_s=float(t.time_budget_s),
         sh_degree=t.sh_degree,
@@ -386,7 +394,21 @@ def _mean_neighbour_distance(points, k: int = 3, fallback: float = 0.01):
     return out.clamp_min(1e-7)  # duplicate points would give log(0)
 
 
-def train_scene(scene_dir, out_ply, plan: TrainPlan, log: Callable[[str], None]) -> dict:
+def _depth_loss(depth, alpha, prior):
+    """Robust log-depth loss on calibrated prior pixels with an opaque-enough render."""
+    import torch.nn.functional as F
+
+    size = prior.shape
+    weight = F.interpolate(alpha, size=size, mode="area")[0, 0]
+    predicted = F.interpolate(depth * alpha, size=size, mode="area")[0, 0] / weight.clamp_min(1e-6)
+    valid = (weight.detach() >= 0.3) & (prior > 0)
+    error = F.smooth_l1_loss(predicted.clamp_min(1e-6).log(), prior.clamp_min(1e-6).log(), beta=0.1, reduction="none")
+    return (error * valid).sum() / valid.sum().clamp_min(1)
+
+
+def train_scene(
+    scene_dir, out_ply, plan: TrainPlan, log: Callable[[str], None], *, prior_info: dict | None = None
+) -> dict:
     """Train `scene_dir` with gsplat on the GPU, write `out_ply` (a Splat_PLY, SH degree
     plan.sh_degree) and return the train report of Requirement 11.7. Raises ValueError and
     writes nothing when no finite Gaussian remains (11.10)."""
@@ -400,6 +422,7 @@ def train_scene(scene_dir, out_ply, plan: TrainPlan, log: Callable[[str], None])
     from gsplat.strategy.ops import reset_opa
     from PIL import Image
 
+    from pipeline.priors import prior_seeds, read_priors
     from pipeline.scene import read_scene
     from pipeline.splat_ply import write_splat
 
@@ -413,7 +436,16 @@ def train_scene(scene_dir, out_ply, plan: TrainPlan, log: Callable[[str], None])
     rng = np.random.default_rng(plan.seed)
     load_start = time.monotonic()
 
-    scene = read_scene(Path(scene_dir))
+    scene_dir = Path(scene_dir)
+    scene = read_scene(scene_dir)
+    geometry = dict(prior_info or {"requested": plan.prior_mode, "used": "none"})
+    used = geometry["used"]
+    priors = {}
+    if used in ("depth", "walls"):
+        priors = read_priors(scene_dir.parent / "geometry" / f"{used}.npz", len(scene.names), with_normals=False)
+        if not priors:
+            raise ValueError("the prior stage returned no usable frames for training")
+    targets = {i: torch.from_numpy(p.depth).to(device, dtype=torch.float32) for i, p in priors.items()}
     images = []
     for path, (w, h) in zip(scene.image_paths, scene.sizes.tolist(), strict=True):
         with Image.open(path) as im:
@@ -424,7 +456,7 @@ def train_scene(scene_dir, out_ply, plan: TrainPlan, log: Callable[[str], None])
     viewmats = torch.from_numpy(scene.world_to_cam.astype(np.float32)).to(device)  # (I, 4, 4)
     ks = torch.from_numpy(scene.K.astype(np.float32)).to(device)  # (I, 3, 3)
 
-    # SfM init: one Gaussian per point, a seeded subset when the points exceed the cap.
+    # SfM init: preserve original points and use remaining capacity for calibrated depth seeds.
     xyz, rgb8 = scene.points_xyz, scene.points_rgb
     sfm_points = len(xyz)
     mcmc = plan.strategy == "mcmc"
@@ -432,6 +464,10 @@ def train_scene(scene_dir, out_ply, plan: TrainPlan, log: Callable[[str], None])
     if sfm_points > start_cap:
         sel = np.sort(rng.choice(sfm_points, size=start_cap, replace=False))
         xyz, rgb8 = xyz[sel], rgb8[sel]
+    points, colors = prior_seeds(scene, priors, min(plan.prior_seed_cap, start_cap - len(xyz)), plan.extent)
+    if len(points):
+        xyz = np.concatenate((xyz, points))
+        rgb8 = np.concatenate((rgb8, colors))
     means = torch.from_numpy(xyz.astype(np.float32)).to(device)
     n0 = len(means)
     dist = _mean_neighbour_distance(means, fallback=0.01 * plan.extent) * plan.init_scale_factor
@@ -488,16 +524,20 @@ def train_scene(scene_dir, out_ply, plan: TrainPlan, log: Callable[[str], None])
     applied: list[int] = []
     loss_log: list[list[float]] = []
     order: list[int] = []
+    supervised_steps = 0
+    prior_end = max(1, int(0.85 * plan.steps))
 
     def step_fn(s: int) -> None:
+        nonlocal supervised_steps
         if not order:
             order.extend(rng.permutation(len(images)).tolist())
         i = order.pop()
+        prior = targets.get(i) if s < prior_end and plan.prior_weight > 0 else None
         pixels = images[i].float().unsqueeze(0) / 255.0  # (1, H, W, 3)
         h, w = pixels.shape[1:3]
         for group in optimizers["means"].param_groups:
             group["lr"] = position_lr(s, plan.steps, plan.lrs["means"], plan.extent, plan.lrs["means_final_share"])
-        renders, _alphas, info = rasterization(
+        renders, alphas, info = rasterization(
             means=params["means"],
             quats=params["quats"],
             scales=torch.exp(params["scales"]),
@@ -509,14 +549,21 @@ def train_scene(scene_dir, out_ply, plan: TrainPlan, log: Callable[[str], None])
             height=int(h),
             sh_degree=sh_degree_at(s, plan.sh_interval, plan.sh_degree),
             near_plane=plan.near_plane,
+            render_mode="RGB+ED" if prior is not None else "RGB",
             packed=False,
             absgrad=False,
         )
         if not mcmc:
             strategy.step_pre_backward(params, optimizers, state, s, info)
+        if prior is not None:
+            renders, depth = renders[..., :3], renders[..., 3:]
         l1 = F.l1_loss(renders, pixels)
         ssim = _ssim(renders.permute(0, 3, 1, 2), pixels.permute(0, 3, 1, 2))
         loss = plan.l1_weight * l1 + plan.ssim_weight * (1.0 - ssim)
+        if prior is not None:
+            weight = plan.prior_weight * (1 - s / prior_end)
+            loss = loss + weight * _depth_loss(depth.permute(0, 3, 1, 2), alphas.permute(0, 3, 1, 2), prior)
+            supervised_steps += 1
         if mcmc:  # gsplat's mcmc preset regularisers: fewer, smaller, more decided splats
             loss = loss + plan.opacity_reg * torch.sigmoid(params["opacities"]).mean()
             loss = loss + plan.scale_reg * torch.exp(params["scales"]).mean()
@@ -569,6 +616,12 @@ def train_scene(scene_dir, out_ply, plan: TrainPlan, log: Callable[[str], None])
         "mcmc_cap": plan.mcmc_cap if mcmc else None,
         "near_plane": plan.near_plane,
         "sfm_points": sfm_points,
+        "geometry": {
+            **geometry,
+            "prior_frames": len(targets),
+            "seeds": len(points),
+            "supervised_steps": supervised_steps,
+        },
         "initial_gaussians": n0,
         "images": len(images),
         "sh_degree": plan.sh_degree,

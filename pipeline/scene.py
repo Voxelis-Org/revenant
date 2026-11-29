@@ -11,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
-from pipeline.colmap_io import CAMERA_MODELS, CAMERAS_BIN, read_model
+from pipeline.colmap_io import CAMERA_MODELS, CAMERAS_BIN, ColmapModel, read_model
 from pipeline.errors import ColmapFormatError
 
 PINHOLE_ID = 1  # CAMERA_MODELS[1] == ("PINHOLE", 4): fx, fy, cx, cy
@@ -71,8 +71,12 @@ def read_scene(scene_dir: Path) -> TrainingScene:
     """Read `scene_dir/sparse/0` and the image paths under `scene_dir/images`. Refuses any
     camera that is not PINHOLE with a ColmapFormatError naming cameras.bin."""
     scene_dir = Path(scene_dir)
+    return scene_from_model(scene_dir, read_model(scene_dir / "sparse" / "0"))
+
+
+def scene_from_model(scene_dir: Path, model: ColmapModel) -> TrainingScene:
+    """Build the training scene from a PINHOLE model already in memory."""
     sparse0 = scene_dir / "sparse" / "0"
-    model = read_model(sparse0)
     cams, im, pts = model.cameras, model.images, model.points3d
 
     cam_row: dict[int, int] = {}
@@ -108,3 +112,26 @@ def read_scene(scene_dir: Path) -> TrainingScene:
         points_xyz=np.asarray(pts.xyz, dtype=np.float64).copy(),
         points_rgb=np.asarray(pts.rgb, dtype=np.uint8).copy(),
     )
+
+
+def upward_coverage_degrees(scene: TrainingScene, min_up_agreement: float) -> float | None:
+    """Highest sampled image ray above the horizon inferred from the capture's picture-up axes."""
+    if not scene.names:
+        return None
+    rotations = scene.world_to_cam[:, :3, :3]
+    up = -rotations[:, 1, :].mean(axis=0)
+    agreement = np.linalg.norm(up)
+    if not np.isfinite(agreement) or agreement == 0 or agreement < min_up_agreement:
+        return None
+
+    # Sample centre, corners and edge midpoints, allowing for roll and off-centre intrinsics.
+    axis = np.array([0.0, 0.5, 1.0])
+    pixels = np.stack(np.meshgrid(axis, axis), axis=-1).reshape(-1, 2) * scene.sizes[:, None, :]
+    focal = scene.K[:, (0, 1), (0, 1)]
+    if not np.isfinite(scene.K).all() or np.any(focal <= 0) or np.any(scene.sizes <= 0):
+        return None
+    xy = (pixels - scene.K[:, None, :2, 2]) / focal[:, None, :]
+    rays = np.dstack((xy, np.ones(xy.shape[:2])))
+    camera_up = rotations @ (up / agreement)
+    sine = np.einsum("npi,ni->np", rays, camera_up) / np.linalg.norm(rays, axis=2)
+    return float(np.degrees(np.arcsin(np.clip(sine.max(), -1.0, 1.0))))

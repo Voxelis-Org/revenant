@@ -15,10 +15,12 @@ The errors of Modal calls (including FunctionTimeoutError at 3600 s) propagate u
 from __future__ import annotations
 
 import re
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 
-from pipeline.paths import volume_run_dir
+from pipeline.paths import cameras_job_id, run_paths, volume_run_dir
+from pipeline.reports import SHA256_HEX, read_report, read_step_report
 from pipeline.tools import TrainCallResult
 
 
@@ -47,8 +49,10 @@ class ModalClient:
         expected = str(volume_run_dir(commit_name, run_id))
         import modal
 
+        geometry = _prepare_geometry(commit_name, run_id, settings.get("prior_mode", "none"))
         with modal.enable_output(), self._app.app.run():
-            out = self._app.train.remote(commit_name, run_id, dict(settings))
+            extra = {"prior_info": geometry} if geometry else {}
+            out = self._app.train.remote(commit_name, run_id, dict(settings), **extra)
         if not isinstance(out, dict) or not {"sha256", "report", "volume_path"} <= out.keys():
             raise RuntimeError("the Trainer returned no sha256, report and volume_path")
         if out["volume_path"] != expected:
@@ -64,6 +68,48 @@ class ModalClient:
     def remote_child_runner(self, commit_name: str, run_id: str) -> ModalChildRunner:
         """A ChildRunner that runs clean and check on Modal next to the trained splat."""
         return ModalChildRunner(self._app, commit_name, run_id)
+
+
+def _prepare_geometry(commit: str, run_id: str, mode: str, *, placed: bool = False) -> dict | None:
+    """Record what ran now, so a stale prior from an earlier placement cannot be picked up."""
+    if mode == "none":
+        return None
+    if mode not in ("depth", "walls"):
+        raise ValueError(f"invalid prior mode {mode!r}")
+    import modal
+
+    report = {"requested": mode, "used": "none"}
+    try:
+        from infra.modal import geometry
+
+        with modal.enable_output(), geometry.app.run():
+            depth = geometry.depth_priors.remote(commit, run_id, placed)
+            report["depth"] = depth
+            if not depth["fitted_frames"]:
+                report["warning"] = "Depth priors did not fit the camera solve."
+            else:
+                report["used"] = "depth"
+                if mode == "walls":
+                    walls = geometry.wall_priors.remote(commit, run_id, placed)
+                    report["walls"] = walls
+                    if walls["refined_patches"]:
+                        report["used"] = "walls"
+                    else:
+                        report["warning"] = "No wall patches passed the multi-view agreement check."
+    except Exception as exc:
+        step = "Wall refinement" if report["used"] == "depth" else "Depth priors"
+        report["warning"] = f"{step} unavailable ({type(exc).__name__})."
+    warning = f" {report['warning']}" if report.get("warning") else ""
+    print(f"geometry: requested {mode}, using {report['used']}.{warning}", flush=True)
+    return report
+
+
+def _used_prior_mode(root: Path) -> str:
+    saved = read_step_report(run_paths(root.parent, root.name), "train") or {}
+    counts = saved.get("counts")
+    geometry = counts.get("geometry") if isinstance(counts, dict) else None
+    mode = geometry.get("used") if isinstance(geometry, dict) else None
+    return mode if mode in ("depth", "walls") else "none"
 
 
 class ModalChildRunner:
@@ -140,11 +186,10 @@ def remote_cameras(
     video: Path, commit_name: str, video_sha256: str, run_root: Path
 ) -> tuple[int, list[str], list[str]]:
     """Upload the video, run probe + frames + cameras on Modal, and download the Run_Folder's
-    reports, scene, grey frames, solved model and logs into `run_root` (the local Run_Folder)."""
+    reports, scene, original and grey frames, solved model and logs into the local Run_Folder."""
     import modal
 
     import infra.modal.app as modal_app
-    from pipeline.paths import cameras_job_id
 
     job = cameras_job_id(video_sha256)
     remote = volume_run_dir(commit_name, job)
@@ -153,10 +198,8 @@ def remote_cameras(
         batch.put_file(str(video), str(remote / "video" / name))
     with modal.enable_output(), modal_app.app.run():
         out = modal_app.cameras_step.remote(commit_name, job, name)
-    from concurrent.futures import ThreadPoolExecutor
-
     prefix = remote / "outputs" / commit_name
-    wanted = ("report.json", "reports/", "scene/", "match/", "colmap/solved/", "colmap/logs/", "logs/")
+    wanted = ("report.json", "reports/", "scene/", "frames/", "match/", "colmap/solved/", "colmap/logs/", "logs/")
     files = [
         rel
         for rel in _volume_files(modal_app.runs_volume, prefix)
@@ -176,6 +219,28 @@ def remote_cameras(
         return f"report: {local_report}" if line.startswith("report: ") else line
 
     return int(out["exit_code"]), [local(x) for x in out["stdout"]], [local(x) for x in out["stderr"]]
+
+
+def _restore_colour_frames(volume: object, root: Path) -> None:
+    """Download originals missing from older remote-camera runs before placing the newer commit."""
+    paths = run_paths(root.parent, root.name)
+    missing = sorted(p.name for p in paths.match.iterdir() if p.is_file() and not (paths.frames / p.name).is_file())
+    if not missing:
+        return
+    advice = f"{root.name}: original colour frames are missing; reconstruct the clip with a new commit name"
+    sha = (read_report(paths) or {}).get("video_sha256")
+    if not isinstance(sha, str) or SHA256_HEX.fullmatch(sha) is None:
+        raise FileNotFoundError(advice)
+    remote = volume_run_dir(root.name, cameras_job_id(sha)) / "outputs" / root.name / "frames"
+
+    def restore(name: str) -> None:
+        _download(volume, remote / name, paths.frames / name)
+
+    try:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(restore, missing))
+    except FileNotFoundError:
+        raise FileNotFoundError(advice) from None
 
 
 def remote_diff(
@@ -205,7 +270,8 @@ def remote_diff(
     job = diff_job_id(older)
     remote = volume_run_dir(newer, job)
     out_dir = Path(out_dir)
-    settings = dict(train_settings or settings_dict(Settings().train))
+    defaults = settings_dict(Settings().train)
+    settings = {**defaults, **(train_settings or {}), "prior_mode": _used_prior_mode(Path(older_root))}
     # The joint solve and the placed training are the slow parts; both are reused while the
     # commits' runs (and, for the training, its settings) stay the same.
     previous = out_dir / "registration.json"
@@ -218,6 +284,7 @@ def remote_diff(
     placed_file = out_dir / "placed.json"
     placed_prev = json.loads(placed_file.read_text()) if placed_file.is_file() else {}
     if reuse is None:
+        _restore_colour_frames(modal_app.runs_volume, Path(newer_root))
         with modal_app.runs_volume.batch_upload(force=True) as batch:
             for side, root in (("older", older_root), ("newer", newer_root)):
                 batch.put_directory(str(Path(root) / "match"), str(remote / "input" / side / "match"))
@@ -225,6 +292,7 @@ def remote_diff(
             batch.put_directory(str(Path(newer_root) / "frames"), str(remote / "input" / "newer" / "frames"))
     for name in ("diff.ply", "newer_aligned.ply", "older_shown.ply"):
         (out_dir / name).unlink(missing_ok=True)
+    geometry_matched = True
     with modal.enable_output(), modal_app.app.run():
         if reuse is None:
             registration = dict(
@@ -239,18 +307,35 @@ def remote_diff(
         if not registration.get("ok"):
             result = {"ok": False, "reason": registration.get("reason"), "counts": {}}
         else:
-            if placed_prev.get("reg_id") == registration["reg_id"] and placed_prev.get("settings") == settings:
-                placed = placed_prev
+            cached = placed_prev.get("settings")
+            reuse_placed = (
+                placed_prev.get("reg_id") == registration["reg_id"]
+                and isinstance(cached, dict)
+                and {**defaults, **cached} == settings
+            )
+            geometry = None if reuse_placed else _prepare_geometry(newer, job, settings["prior_mode"], placed=True)
+            if geometry and geometry["used"] != settings["prior_mode"]:
+                geometry_matched = False
+                placed_file.unlink(missing_ok=True)
+                result = {
+                    "ok": False,
+                    "reason": (
+                        f"Could not match the older commit's {settings['prior_mode']} geometry. {geometry['warning']}"
+                    ),
+                    "counts": {},
+                }
             else:
-                train = modal_app.train_placed.remote(newer, job, settings)
-                clean = modal_app.clean_placed.remote(newer, job)
-                placed = {"reg_id": registration["reg_id"], "settings": settings, "train": train, "clean": clean}
-                atomic_write_json(placed_file, json.loads(json.dumps(placed, default=str)))
-            result = modal_app.diff_step.remote(older, older_run, newer, job)
+                if not reuse_placed:
+                    extra = {"prior_info": geometry} if geometry else {}
+                    train = modal_app.train_placed.remote(newer, job, settings, **extra)
+                    clean = modal_app.clean_placed.remote(newer, job)
+                    placed = {"reg_id": registration["reg_id"], "settings": settings, "train": train, "clean": clean}
+                    atomic_write_json(placed_file, json.loads(json.dumps(placed, default=str)))
+                result = modal_app.diff_step.remote(older, older_run, newer, job)
     atomic_write_json(out_dir / "diff.json", result)
     present = {p.as_posix() for p in _volume_files(modal_app.runs_volume, remote)}
     for name in ("diff.ply", "newer_aligned.ply", "older_shown.ply"):
-        if registration.get("ok") and name in present:
+        if geometry_matched and registration.get("ok") and name in present:
             _download(modal_app.runs_volume, remote / name, out_dir / name)
     return {"registration": registration, "diff": result}
 

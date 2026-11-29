@@ -26,7 +26,10 @@ dev = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["pipeline", "infra"]
+packages = ["pipeline", "infra", "api"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"web" = "api/_web"
 
 [tool.ruff]
 line-length = 120

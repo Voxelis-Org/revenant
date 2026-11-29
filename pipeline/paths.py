@@ -93,13 +93,20 @@ def outputs_root() -> Path:
 DIFFS_FOLDER = "_diffs"  # starts with "_", so no Commit_Name can collide with it
 
 
+NAME_JOIN = "__"  # joins the two names of a diff folder, so no diffed Commit_Name may hold it
+
+
 def diff_dir(outputs_root: Path, older: str, newer: str) -> Path:
-    """`outputs/_diffs/<older>__<newer>/`; ValueError on a bad name or the same name twice."""
+    """`outputs/_diffs/<older>__<newer>/`; ValueError on a bad name, a name holding "__" (the
+    pairs a__x + b and a + x__b would share one folder) or the same name twice."""
     _check_commit_name(older)
     _check_commit_name(newer)
+    for name in (older, newer):
+        if NAME_JOIN in name:
+            raise ValueError(f"commit names holding {NAME_JOIN!r} cannot be diffed, got {name!r}")
     if older == newer:
         raise ValueError("a diff needs two different commits")
-    return Path(outputs_root) / DIFFS_FOLDER / f"{older}__{newer}"
+    return Path(outputs_root) / DIFFS_FOLDER / f"{older}{NAME_JOIN}{newer}"
 
 
 def cameras_job_id(video_sha256: str) -> str:

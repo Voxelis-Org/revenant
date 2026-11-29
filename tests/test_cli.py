@@ -7,6 +7,7 @@ or reaches a real tool. The spend variable stays unset (conftest removes it).
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -21,6 +22,7 @@ from PIL import Image
 
 import pipeline.cli as cli
 from pipeline.colmap_io import ColmapModel
+from pipeline.colmap_run import ADVICE_UPWARD
 from pipeline.errors import ToolFailure
 from pipeline.tools import Tools
 from tests.fakes import FakeColmap, FakeDecoder, FakeProbe, InProcessChildRunner, probe_json, synthetic_model
@@ -86,10 +88,11 @@ _names = st.one_of(
     st.text(alphabet="abc019_-A.\n /", max_size=66),
     st.from_regex(r"[a-z0-9][a-z0-9_-]{0,63}", fullmatch=True),
     st.from_regex(r"[a-z0-9][a-z0-9_-]{62,64}", fullmatch=True),
+    st.sampled_from(["desk__2", "a__", "x_y", "a-_b"]),
 )
 
 
-# Feature: commit-pipeline, Property 1: Commit names are accepted exactly by the pattern
+# Feature: commit-pipeline, Property 1: Commit names are accepted exactly by the pattern (and without "__")
 @settings(max_examples=40, suppress_health_check=[HealthCheck.function_scoped_fixture, HealthCheck.too_slow])
 @given(name=_names)
 def test_commit_names_are_accepted_exactly_by_the_pattern(
@@ -101,14 +104,68 @@ def test_commit_names_are_accepted_exactly_by_the_pattern(
         before = _tree(outputs)
         code = cli.main(["commit", str(video), f"--name={name}", "--until", "cameras"])
         captured = capsys.readouterr()
-    if matches_pattern(name):
+    if matches_pattern(name) and "__" not in name:
         assert code == 0, captured.err
         assert (outputs / name / "report.json").is_file()
     else:
         assert code == 2
         assert _tree(outputs) == before
-        assert "^[a-z0-9][a-z0-9_-]{0,63}$" in captured.err
+        assert ("^[a-z0-9][a-z0-9_-]{0,63}$" if not matches_pattern(name) else "'__'") in captured.err
         assert repr(name) in captured.err
+
+
+@pytest.mark.parametrize(
+    ("older", "newer", "says"),
+    [("a__x", "b", "'__'"), ("a", "x__b", "'__'"), ("a", "a", "two different commits"), ("A", "b", "must match")],
+)
+def test_diff_refuses_names_it_cannot_diff_before_anything_is_written(
+    older: str, newer: str, says: str, _isolated: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["diff", older, newer]) == 2
+    assert says in capsys.readouterr().err
+    assert not _isolated.exists()
+
+
+@pytest.mark.parametrize("outcome", ["diff", "no_diff", "render_error"])
+def test_diff_reports_its_current_views_even_if_rendering_fails(
+    outcome: str, _isolated: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from infra.modal import client
+
+    newer_run = "run-b"
+    for name, run_id in (("a", "run-a"), ("b", newer_run)):
+        folder = _isolated / name
+        folder.mkdir(parents=True)
+        (folder / "report.json").write_text(json.dumps({"status": "completed", "run_id": run_id}))
+    out = _isolated / "_diffs" / "a__b"
+    (out / "views").mkdir(parents=True)
+    (out / "views" / "1.png").write_bytes(b"stale")
+    render_calls: list[int] = []
+
+    def diff_result(*args) -> dict:
+        counts = dict.fromkeys(("added", "removed", "unfilmed", "region_counts", "same_share"), 0)
+        return {"registration": {"ok": True}, "diff": {"ok": outcome != "no_diff", "counts": counts}}
+
+    def render_views(older: str, older_run: str, newer: str, folder: Path, count: int) -> list[Path]:
+        assert (older, older_run, newer, folder) == ("a", "run-a", "b", out)
+        assert json.loads((out / "report.json").read_text())["views"] == []
+        render_calls.append(count)
+        if outcome == "render_error":
+            raise OSError("renderer failed")
+        path = out / "views" / "2.png"
+        path.write_bytes(b"current")
+        return [path]
+
+    monkeypatch.setattr(cli, "approved", lambda env: True)
+    monkeypatch.setattr(client, "remote_diff", diff_result)
+    monkeypatch.setattr(client, "remote_render_views", render_views)
+    assert cli.main(["diff", "a", "b", "--views", "3"]) == (1 if outcome == "no_diff" else 0)
+    report = json.loads((out / "report.json").read_text())
+    assert report["newer_run"] == newer_run
+    assert report["status"] == ("no_diff" if outcome == "no_diff" else "diff")
+    assert report["views"] == (["2.png"] if outcome == "diff" else [])
+    assert render_calls == ([] if outcome == "no_diff" else [3])
+    assert ("check sheets unavailable" in capsys.readouterr().err) == (outcome == "render_error")
 
 
 # --- Unit tests (task 20.3) -------------------------------------------------------------------
@@ -175,6 +232,7 @@ def test_until_cameras_prints_the_scene_folder(
     assert out == [
         f"cameras done: {(_isolated / 'desk' / 'scene').absolute()}",
         f"report: {_isolated / 'desk' / 'report.json'}",
+        ADVICE_UPWARD,
     ]
 
 

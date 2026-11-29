@@ -18,6 +18,8 @@ from pathlib import Path
 import pytest
 
 import infra.modal
+from pipeline.fsutil import atomic_write_json
+from pipeline.paths import cameras_job_id, diff_job_id
 from pipeline.tools import TrainCallResult
 
 COMMIT, RUN_ID = "desk-01", "20261120-010203-abcdef"
@@ -30,15 +32,27 @@ class StubVolume:
         self.calls: list[tuple] = []
 
     @contextlib.contextmanager
-    def batch_upload(self) -> Iterator[StubVolume]:
-        self.calls.append(("batch_upload",))
+    def batch_upload(self, *, force: bool = False) -> Iterator[StubVolume]:
+        self.calls.append(("batch_upload", True) if force else ("batch_upload",))
         yield self
 
     def put_directory(self, local: str, remote: str) -> None:
         self.calls.append(("put_directory", local, remote))
 
+    def put_file(self, local: str, remote: str) -> None:
+        self.calls.append(("put_file", local, remote))
+
+    def listdir(self, path: str, *, recursive: bool = False) -> list[types.SimpleNamespace]:
+        return [
+            types.SimpleNamespace(path=f"/{p}", type=types.SimpleNamespace(name="FILE"))
+            for p in self.files
+            if p.startswith(f"{path}/") and (recursive or "/" not in p.removeprefix(f"{path}/"))
+        ]
+
     def read_file(self, path: str) -> Iterator[bytes]:
         self.calls.append(("read_file", path))
+        if path not in self.files:
+            raise FileNotFoundError(path)
         yield from self.files[path]
 
 
@@ -173,3 +187,81 @@ def test_bad_ids_are_refused_before_any_call(
     assert stubs.train.calls == []
     assert stubs.module.app.runs == 0
     assert stubs.entered == []
+
+
+def test_remote_cameras_downloads_originals_before_the_report(stubs: types.SimpleNamespace, tmp_path: Path) -> None:
+    from infra.modal.client import remote_cameras
+
+    sha = "a" * 64
+    job_id = cameras_job_id(sha)
+    video, root = tmp_path / "capture.mov", tmp_path / COMMIT
+    stubs.module.cameras_step = StubFunction({"exit_code": 0, "stdout": [], "stderr": []})
+    prefix = f"runs/{COMMIT}/{job_id}/outputs/{COMMIT}"
+    stubs.volume.files.update(
+        {
+            f"{prefix}/report.json": [b"{}"],
+            f"{prefix}/frames/000001.jpg": [b"original"],
+            f"{prefix}/match/000001.jpg": [b"greyscale"],
+        }
+    )
+
+    assert remote_cameras(video, COMMIT, sha, root) == (0, [], [])
+    assert stubs.module.cameras_step.calls == [(COMMIT, job_id, video.name)]
+    assert (root / "frames" / "000001.jpg").read_bytes() == b"original"
+    assert (root / "match" / "000001.jpg").read_bytes() == b"greyscale"
+    assert stubs.volume.calls[-1] == ("read_file", f"{prefix}/report.json")
+
+
+def test_remote_diff_restores_missing_originals_from_the_legacy_camera_run(
+    stubs: types.SimpleNamespace, tmp_path: Path
+) -> None:
+    from infra.modal.client import remote_diff
+
+    older, newer = tmp_path / "older", tmp_path / COMMIT
+    sha = "c" * 64
+    atomic_write_json(newer / "report.json", {"video_sha256": sha})
+    (newer / "frames").mkdir()
+    (newer / "match").mkdir()
+    for name in ("000001.jpg", "000140.jpg"):
+        (newer / "match" / name).write_bytes(b"greyscale")
+    (newer / "frames" / "000001.jpg").write_bytes(b"already local")
+    missing = f"runs/{COMMIT}/{cameras_job_id(sha)}/outputs/{COMMIT}/frames/000140.jpg"
+    stubs.volume.files[missing] = [b"original"]
+    stubs.module.register_step = StubFunction({"ok": False, "reason": "no overlap"})
+
+    result = remote_diff(older, RUN_ID, newer, RUN_ID, tmp_path / "diff-output")
+
+    assert result["diff"] == {"ok": False, "reason": "no overlap", "counts": {}}
+    assert (newer / "frames" / "000001.jpg").read_bytes() == b"already local"
+    assert (newer / "frames" / "000140.jpg").read_bytes() == b"original"
+    assert stubs.volume.calls[0] == ("read_file", missing)
+    assert stubs.volume.calls[-1] == (
+        "put_directory",
+        str(newer / "frames"),
+        f"runs/{COMMIT}/{diff_job_id(older.name)}/input/newer/frames",
+    )
+
+
+def test_diff_withholds_comparison_if_it_cannot_match_the_base_geometry(
+    stubs: types.SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from infra.modal import client
+
+    older, newer, output = tmp_path / "older", tmp_path / COMMIT, tmp_path / "diff-output"
+    atomic_write_json(older / "reports" / "train.json", {"counts": {"geometry": {"used": "walls"}}})
+    atomic_write_json(
+        output / "registration.json",
+        {"ok": True, "placed": 20, "reg_id": "1", "older_run": RUN_ID, "newer_run": RUN_ID},
+    )
+    calls = []
+
+    def prepare(commit: str, job: str, mode: str, *, placed: bool) -> dict:
+        calls.append((commit, job, mode, placed))
+        return {"requested": mode, "used": "depth", "warning": "No supported wall patches."}
+
+    monkeypatch.setattr(client, "_prepare_geometry", prepare)
+    result = client.remote_diff(older, RUN_ID, newer, RUN_ID, output)
+    assert calls == [(COMMIT, diff_job_id(older.name), "walls", True)]
+    assert result["diff"]["ok"] is False
+    assert "No supported wall patches" in result["diff"]["reason"]
+    assert not (output / "placed.json").exists()

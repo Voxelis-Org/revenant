@@ -35,7 +35,7 @@ def synthetic_rows(count: int, seed: int = 0) -> Iterator[np.ndarray]:
     for start in range(0, count, WRITE_CHUNK):
         n = min(WRITE_CHUNK, count - start)
         rows = rng.normal(0.0, 0.3, (n, len(names))).astype(np.float32)
-        rows[:, [col["x"], col["y"], col["z"]]] = rng.uniform(-10, 10, (n, 3))
+        rows[:, [col["x"], col["y"], col["z"]]] = rng.uniform(-10, 10, (n, 3)) + [0, 0, 35]
         rows[:, [col["nx"], col["ny"], col["nz"]]] = 0.0
         rows[:, col["opacity"]] = rng.uniform(0.0, 4.0, n)
         rows[:, [col["scale_0"], col["scale_1"], col["scale_2"]]] = rng.uniform(-6, -3, (n, 3))
@@ -48,7 +48,7 @@ def make_run(root: Path, count: int) -> RunPaths:
     """A Run_Folder with `splat/trained.ply` of `count` Gaussians and a small scene."""
     paths = run_paths(root, "memory-slow")
     write_rows(paths.trained, standard_names(3, normals=True), count, synthetic_rows(count))
-    write_model(paths.scene_sparse, synthetic_model(["a.jpg", "b.jpg", "c.jpg"], 64, 48, n_points=200))
+    write_model(paths.scene_sparse, synthetic_model(["a.jpg", "b.jpg", "c.jpg"], 64, 48, n_points=200, model_id=1))
     return paths
 
 

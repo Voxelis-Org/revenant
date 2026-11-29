@@ -18,12 +18,13 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
-from hypothesis import HealthCheck, given, settings
+from hypothesis import HealthCheck, assume, given, settings
 from hypothesis import strategies as st
 from PIL import Image
 
 import pipeline.run as run_module
 from pipeline.colmap_io import ColmapModel
+from pipeline.colmap_run import ADVICE_UPWARD
 from pipeline.errors import ToolFailure
 from pipeline.fsutil import sha256_file
 from pipeline.paths import RUN_ID, RunPaths, run_paths
@@ -145,6 +146,7 @@ def test_reused_cameras_and_until_cameras_make_no_modal_call(tmp_path: Path) -> 
     assert first.exit_code == 0
     assert str(paths.scene.absolute()) in "\n".join(first.stdout)
     assert json.loads(paths.report.read_text())["status"] == "cameras_done"
+    assert ADVICE_UPWARD in first.stdout
     assert factory.calls == 0
     before = snapshot(paths)
     assert "reports/cameras.json" in before and any(k.startswith("scene/images/") for k in before)
@@ -158,6 +160,8 @@ def test_reused_cameras_and_until_cameras_make_no_modal_call(tmp_path: Path) -> 
     assert remote_reports(paths) == []
     report = json.loads(paths.report.read_text())
     assert report["status"] == "ready_to_train"
+    assert report["capture_warning"] == ADVICE_UPWARD
+    assert ADVICE_UPWARD in out.stdout
     assert report["steps"]["frames"] == {"ran": False, "reused": True, "seconds": None}
     assert report["steps"]["cameras"] == {"ran": False, "reused": True, "seconds": None}
     assert report["selected_frames"] == 40 and report["kept_images"] == 40
@@ -225,6 +229,7 @@ def test_no_secret_from_the_environment_reaches_any_report(tmp_path: Path, monke
     assert report["artifact"]["path"] == "splat/clean.ply"
     assert report["artifact"]["sha256"] == sha256_file(paths.clean)
     assert report["cleaned_gaussians"] == report["artifact"]["gaussians"] == 216
+    assert report["outside_capture_gaussians"] == 0
     assert out.stdout[:2] == (f"clean splat: {paths.clean.absolute()}", "gaussians: 216")
     assert report["run_id"] in report["run_ids"]
     assert all(report["steps"][s]["ran"] for s in ("frames", "cameras", "train", "clean", "check"))
@@ -291,6 +296,8 @@ def test_every_write_stays_in_the_run_folder(folder: list[str], name: str, commi
         video_dir = base.joinpath(*folder)
         video_dir.mkdir(parents=True, exist_ok=True)
         video = video_dir / name
+        # A path with `..` can put the generated filename on top of a directory the fixture just made.
+        assume(not video.exists())
         video.write_bytes(b"fake video bytes")
         outputs = root / "outputs"
         outputs.mkdir()

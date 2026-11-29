@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Revenant</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/viewer.css">
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
+  "@mkkellogg/gaussian-splats-3d": "https://cdn.jsdelivr.net/npm/@mkkellogg/gaussian-splats-3d@0.4.7/build/gaussian-splats-3d.module.js"
+} }
+</script>
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<aside class="panel" id="panel">
+  <header class="masthead">
+    <a class="wordmark" href="/" aria-label="Revenant, all places">
+      <span class="mark" aria-hidden="true"><i class="added"></i><i class="removed"></i><i class="unfilmed"></i></span>Revenant
+    </a>
+    <nav class="topnav" aria-label="Main">
+      <a href="/demo/index.html">Demo</a>
+      <a href="/" data-nav="places">Places</a>
+      <a href="/jobs" data-nav="jobs">Jobs</a>
+    </nav>
+    <span class="tagline">git for places</span>
+    <span class="server-state" id="server-state" role="status"></span>
+  </header>
+  <div class="route" id="route">
+    <noscript><p class="error">Revenant needs JavaScript to show places, commits and diffs.</p></noscript>
+  </div>
+</aside>
+<main class="stage" id="stage"></main>
+</body>
+</html>

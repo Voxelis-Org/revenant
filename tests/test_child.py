@@ -25,7 +25,7 @@ SMALL = Settings(check=CheckSettings(min_gaussians=8))
 def _run_folder(tmp_path: Path, *, trained: bool = True) -> RunPaths:
     paths = run_paths(tmp_path / "outputs", "child-test")
     write_report(paths, Report(commit_name="child-test", video_name="v.mp4", video_sha256=SHA))
-    write_model(paths.scene_sparse, synthetic_model(["a.jpg", "b.jpg"], 64, 48, n_points=8))
+    write_model(paths.scene_sparse, synthetic_model(["a.jpg", "b.jpg"], 64, 48, n_points=8, model_id=1))
     if trained:
         write_splat(paths.trained, grid_splat(n_side=3, sh_degree=1))  # 27 Gaussians
     return paths
@@ -42,6 +42,8 @@ def test_clean_and_check_succeed_with_exit_0(tmp_path: Path) -> None:
     clean = _report(paths, "clean")
     assert clean["status"] == "success" and clean["error"] is None
     assert clean["counts"]["input"] == 27 and clean["counts"]["kept"] == 27
+    assert clean["counts"]["outside_capture"] == 0
+    assert clean["inputs"]["scene_sparse"] == "scene/sparse/0"
     assert clean["video_sha256"] == SHA
     assert clean["peak_rss_bytes"] > 0
     assert clean["memory_budget_bytes"] == 1_500_000_000
@@ -90,6 +92,14 @@ def test_other_errors_give_exit_70(tmp_path: Path) -> None:
     assert clean["error"]["type"] == "RuntimeError"
     assert clean["error"]["description"] == "tree exploded"
     assert clean["error"]["stage"] == "clean"
+    assert not paths.clean.exists()
+
+
+def test_clean_needs_the_training_camera_model(tmp_path: Path) -> None:
+    paths = _run_folder(tmp_path)
+    (paths.scene_sparse / "cameras.bin").unlink()
+    assert child.main(["clean", str(paths.root)], settings=SMALL) == child.EXIT_STAGE_ERROR
+    assert "cameras.bin" in _report(paths, "clean")["error"]["description"]
     assert not paths.clean.exists()
 
 

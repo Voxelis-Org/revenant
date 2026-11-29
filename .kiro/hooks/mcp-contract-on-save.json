@@ -1,0 +1,13 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "mcp-contract-on-save",
+      "description": "After the MCP server, the history module or the MCP config is saved: run the place-history tests and a real initialize + tools/list handshake against `revenant mcp`",
+      "trigger": "PostFileSave",
+      "matcher": "(api/(mcp|history)\\.py|\\.kiro/settings/mcp\\.json)$",
+      "action": { "type": "command", "command": "bash scripts/hooks/mcp_contract.sh" },
+      "timeout": 180
+    }
+  ]
+}

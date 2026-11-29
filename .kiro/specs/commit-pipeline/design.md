@@ -452,7 +452,7 @@ def solve_cameras(paths: RunPaths, selection: FrameSelection, colmap: ColmapTool
                   s: CameraSettings, report: StepReport) -> SceneSummary
 def move_sparse(undistorted: Path, scene_sparse0: Path) -> None
 def scene_problems(scene: Path, solved: ColmapModel, kept: Sequence[str],
-                   tol: float) -> list[str]   # criteria 8.1, 8.2, 8.4; empty when fine
+                   tol: float, *, model: ColmapModel | None = None) -> list[str]
 
 @dataclass(frozen=True)
 class SceneSummary:
@@ -464,6 +464,11 @@ class SceneSummary:
 `solve_cameras` writes the cameras Step_Report on every exit path (5.8, 7.8). It writes
 `status: "success"` with `completed: true` only after `scene_problems` returns nothing (8.3,
 8.5).
+
+After undistortion, average the cameras' picture-up vectors and require a mean length of at least
+0.8 to estimate the up axis. Sample each image's centre, corners and edge midpoints. A highest ray
+below 40 degrees above the inferred horizon adds capture advice to the camera and commit reports
+and appears in the CLI and web commit page (8.6).
 
 ### `pipeline/solve_check.py`
 
@@ -542,13 +547,13 @@ def write_rows(path: Path, names: Sequence[str], count: int,
 
 ### `pipeline/cleanup.py`
 
-Cleaner (Requirements 13.1-13.17).
+Cleaner (Requirements 13.1-13.18).
 
 ```python
 @dataclass(frozen=True)
 class CleanCounts:
     input: int; nonfinite: int; faint: int; isolated: int; guard_kept: int; kept: int
-    removed_share: float; cell_edge: float; median_mean_distance: float
+    removed_share: float; cell_edge: float; median_mean_distance: float; outside_capture: int
 
 def mean_neighbour_distance(positions: np.ndarray, tree: KDTree, k: int, chunk: int) -> np.ndarray
 def cell_guard(positions: np.ndarray, alpha: np.ndarray, faint: np.ndarray, edge: float,
@@ -556,7 +561,7 @@ def cell_guard(positions: np.ndarray, alpha: np.ndarray, faint: np.ndarray, edge
 def clean_masks(positions: np.ndarray, alpha: np.ndarray, s: CleanSettings,
                 kdtree_factory: KDTreeFactory) -> CleanMasks     # pure on the finite subset
 def clean_splat(trained: Path, out: Path, s: CleanSettings,
-                kdtree_factory: KDTreeFactory) -> CleanCounts
+                kdtree_factory: KDTreeFactory, *, scene_dir: Path | None = None) -> CleanCounts
 ```
 
 ### `pipeline/splat_check.py`
@@ -699,8 +704,17 @@ def limit_growth(score: np.ndarray, candidates: np.ndarray, allowed: int) -> np.
 def finalize_gaussians(raw: dict[str, np.ndarray], sh_degree: int) -> tuple[GaussianArrays, int]
     # normalise quaternions in float64, cast to float32, drop rows with any non-finite value
 def make_plan(settings: dict, scene: TrainingScene) -> TrainPlan
-def train_scene(scene_dir: Path, out_ply: Path, plan: TrainPlan, log: Callable[[str], None]) -> dict
+def train_scene(scene_dir: Path, out_ply: Path, plan: TrainPlan, log: Callable[[str], None], *,
+                prior_info: dict | None = None) -> dict
 ```
+
+With `--priors depth` or `--priors walls`, run the optional `revenant-geometry` Modal app
+before the trainer. The depth function fits per-frame MoGe estimates to observed COLMAP points
+and writes an atomic archive in the training run's `geometry/` folder. The wall function tests
+planar depths using separate groups of source views and writes an archive only when it accepts
+an update. The trainer consumes the archive identified by the current call's result, uses a bounded
+sample for initialization, and adds a fading rendered log-depth loss only on frames with targets.
+Diff re-training chooses the mode actually used by the older commit (11.12–11.15).
 
 ## Data Models
 
@@ -1185,7 +1199,7 @@ so it never returns partial arrays. Writing streams the header and then each chu
 through `atomic_open`, so a partial file never sits at the final name (12.7). Values are moved
 as raw float32, so NaN payloads survive (12.3).
 
-### Cleanup (Requirements 13.1-13.10, 13.12-13.15, 13.17)
+### Cleanup (Requirements 13.1-13.10, 13.12-13.15, 13.17-13.18)
 
 Pass A reads the header. If `vertex_count > gaussian_cap`, it raises 13.17 before reading any
 vertex data. It then streams the rows in chunks and keeps, for the whole splat, only three
@@ -1229,19 +1243,25 @@ first rule that removes it:
 r1 = ~finite
 r2 = finite & faint & ~guarded
 r3 = finite & ~r2 & isolated              # guarded Gaussians can still be removed here
-keep = ~(r1 | r2 | r3)
-guard_kept = finite & faint & guarded & ~isolated
-removed_share = (r1 + r2 + r3).sum() / N
+r4 = remaining centres inside fewer than two training camera frames
+keep = ~(r1 | r2 | r3 | r4)
+guard_kept = keep & guarded
+removed_share = (N - keep.sum()) / N
 ```
+
+For `r4`, project batches no larger than `chunk` into the matching training scene. A centre
+counts when it is in front of the camera and lands in `[0, width) × [0, height)`. Stop counting
+it once it reaches the threshold. The check uses camera bounds and leaves occlusion to the diff's
+depth renders. `outside_capture` records the rule's removal count.
 
 No rule looks at distance from the origin, the scene centre or the cameras. If
 `removed_share > 0.70`, it raises 13.6 and writes nothing. Otherwise pass B streams the rows
 again and writes the kept rows of each chunk, in order, through `write_rows`, with the same
 property names and a header count of `keep.sum()` (13.7, 13.14).
 
-Every quantity is a per-point function of the positions, the opacities and two global
-medians. None depends on how the rows were split into chunks, so the output bytes and counts
-are the same for every chunk size (13.15).
+Every quantity is a per-point function of the positions, opacities, scene statistics or camera
+coverage. Each is independent of how the rows were split into chunks, so the output bytes and
+counts are the same for every chunk size (13.15).
 
 Memory at the cap, estimated and not measured: positions 36 MB, alpha 24 MB, flags 9 MB,
 mean8 24 MB, cKDTree about 150 MB (a float64 copy plus indices and nodes), query results per
@@ -1488,7 +1508,7 @@ smoke or integration tests are listed in the Testing Strategy.
 ### Property 1: Commit names are accepted exactly by the pattern
 
 *For any* string `s`, the CLI accepts `s` as `--name` if and only if `s` matches
-`^[a-z0-9][a-z0-9_-]{0,63}$`. For every rejected `s`, the exit status is 2 and the bytes
+`^[a-z0-9][a-z0-9_-]{0,63}$` and does not hold `__`. For every rejected `s`, the exit status is 2 and the bytes
 under `outputs/` are unchanged.
 
 **Validates: Requirements 1.3**

@@ -1,0 +1,11 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "revenant",
+  "version": "0.1.0",
+  "description": "Git for places: ask what changed in a room between two phone videos. Read-only MCP tools over Revenant's commits, diffs and check sheets, with numbered rings where each change is.",
+  "author": { "name": "Revenant contributors", "url": "https://github.com/Voxelis-Org/revenant" },
+  "keywords": ["revenant", "what changed", "place history", "room diff", "gaussian splat", "shift handoff", "check sheet"],
+  "homepage": "https://github.com/Voxelis-Org/revenant",
+  "repository": "https://github.com/Voxelis-Org/revenant",
+  "license": "MIT"
+}

@@ -1,0 +1,15 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "spec-coverage-on-requirements",
+      "description": "When a spec's requirements.md changes, ask the agent which acceptance criteria no design property or task covers yet",
+      "trigger": "PostFileSave",
+      "matcher": "\\.kiro/specs/[^/]+/requirements\\.md$",
+      "action": {
+        "type": "agent",
+        "prompt": "The requirements.md of a spec under .kiro/specs/ just changed. In the same spec folder, compare every numbered acceptance criterion with the 'Validates:' lines of design.md's Correctness Properties and the '_Requirements:' lines of tasks.md. List each criterion that no property and no task covers, and each task or property that cites a criterion that no longer exists. Propose the smallest edit to design.md or tasks.md for each gap, but do not edit any file until the owner says so. Answer in at most 12 lines; if everything is covered, say so in one line."
+      }
+    }
+  ]
+}

@@ -73,6 +73,21 @@ def test_read_scene_refuses_opencv(tmp_path: Path) -> None:
     assert "OPENCV" in str(info.value) and "PINHOLE" in str(info.value)
 
 
+def test_upward_coverage_tracks_camera_pitch_and_skips_inconsistent_up(tmp_path: Path) -> None:
+    model = synthetic_model(["a.jpg", "b.jpg", "c.jpg", "d.jpg"], 64, 48, model_id=1)
+    sc = scene.scene_from_model(tmp_path, model)
+    level = scene.upward_coverage_degrees(sc, 0.8)
+    assert level == pytest.approx(np.degrees(np.arctan(24 / 51.2)))
+
+    half_pitch = np.radians(-20)
+    sc.world_to_cam[0, :3, :3] = scene.quat_to_rotation([np.cos(half_pitch), np.sin(half_pitch), 0, 0])[0]
+    tilted = scene.upward_coverage_degrees(sc, 0.8)
+    assert tilted is not None and tilted > 40
+
+    sc.world_to_cam[:2, :3, :3] = np.diag([-1, -1, 1])  # two frames upside down
+    assert scene.upward_coverage_degrees(sc, 0.8) is None
+
+
 def _w2c_at(centres: np.ndarray) -> np.ndarray:
     m = np.tile(np.eye(4), (len(centres), 1, 1))
     m[:, :3, 3] = -centres  # identity rotation: centre = -t

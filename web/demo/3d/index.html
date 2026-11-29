@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="Orbit the real Gaussian splats of Revenant's desk-drawer diff: what was removed, added and never filmed between two phone videos.">
+  <title>Revenant · Desk diff in 3D</title>
+  <link rel="stylesheet" href="./viewer.css">
+  <script type="importmap">
+  { "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
+    "@mkkellogg/gaussian-splats-3d": "https://cdn.jsdelivr.net/npm/@mkkellogg/gaussian-splats-3d@0.4.7/build/gaussian-splats-3d.module.js"
+  } }
+  </script>
+  <script type="module" src="./viewer.js"></script>
+</head>
+<body>
+  <header class="bar">
+    <a class="wordmark" href="../index.html" aria-label="Revenant demo"><span class="mark" aria-hidden="true"></span>Revenant</a>
+    <a class="back" href="../index.html"><span aria-hidden="true">←</span> Back to the demo</a>
+  </header>
+
+  <main class="layout">
+    <section class="stage" id="stage" aria-label="3D view of the desk drawer">
+      <div class="canvas-host" id="canvas-host"></div>
+
+      <div class="modes" id="modes" role="group" aria-label="Show">
+        <button type="button" data-mode="diff" aria-pressed="true">Diff</button>
+        <button type="button" data-mode="before" aria-pressed="false" hidden disabled>Before</button>
+        <button type="button" data-mode="after" aria-pressed="false" hidden disabled>After</button>
+      </div>
+      <p class="caption" id="caption">Diff · Owner-redacted view</p>
+
+      <div class="status" id="status" role="status" aria-live="polite">
+        <p id="status-text">Starting the 3D view …</p>
+        <div class="progress" id="progress"><span id="progress-bar"></span></div>
+      </div>
+
+      <div class="notice" id="notice" role="alert" hidden>
+        <p id="notice-text"></p>
+        <div class="notice-actions" id="notice-actions"></div>
+      </div>
+
+      <p class="hint" id="hint">
+        <span class="hint-fine">Drag to orbit · scroll to zoom · right-drag to pan · <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> to fly</span>
+        <span class="hint-touch">Drag to orbit · pinch to zoom · two fingers to pan</span>
+      </p>
+    </section>
+
+    <aside class="panel" aria-label="About this diff">
+      <header class="intro">
+        <p class="eyebrow">Real run · two phone videos</p>
+        <h1>The desk drawer, in 3D</h1>
+        <p class="lede">
+          Two phone videos of the same desk drawer became Gaussian splats, were aligned and
+          diffed on Modal on November 21, 2026. Orbit the result and jump to individual changes.
+        </p>
+        <p class="runline"><code>test2-a</code> <span aria-hidden="true">→</span> <code>test2-b</code></p>
+      </header>
+
+      <section aria-labelledby="legend-title">
+        <h2 id="legend-title">Legend</h2>
+        <dl class="legend">
+          <div><dt><i class="sw removed"></i>Removed</dt><dd>In the Before video, gone in the After video. Drawn solid red where it stood.</dd></div>
+          <div><dt><i class="sw added"></i>Added</dt><dd>Found only in the After video.</dd></div>
+          <div><dt><i class="sw unfilmed"></i>Unfilmed</dt><dd>The After video never looked here, so nothing is claimed. Grey, never called removed.</dd></div>
+          <div><dt><i class="sw rest"></i>Everything else</dt><dd>The After video as filmed.</dd></div>
+        </dl>
+        <p class="note">Tint colours <code>#ff1f33</code>, <code>#1aff4d</code> and grey, mixed 70 / 30 with each splat's own colour, as the diff wrote them.</p>
+      </section>
+
+      <section aria-labelledby="regions-title">
+        <h2 id="regions-title">What changed</h2>
+        <p class="note">Click a region to fly to it. It stays where it was in every view.</p>
+        <ol class="regions" id="regions"></ol>
+        <p class="missed"><i class="sw missed-sw"></i><span><strong>Missed:</strong> the jar got a new lid between the videos. The diff did not mark it.</span></p>
+      </section>
+
+      <section aria-labelledby="views-title">
+        <h2 id="views-title">Viewpoints</h2>
+        <div class="viewpoints" id="viewpoints">
+          <button type="button" data-fit="all">All changes</button>
+        </div>
+        <p class="note">Camera poses come from the Before video's own camera solve.</p>
+      </section>
+
+      <section aria-labelledby="caveats-title">
+        <h2 id="caveats-title">Keep in mind</h2>
+        <ul class="caveats">
+          <li>The owner removed private details in SuperSplat. The run metrics describe the automated comparison before redaction.</li>
+          <li>The green patch on the face-wash box is likely a false positive. The box did not change.</li>
+          <li>The jar's new lid was missed.</li>
+          <li>The web export uses view-independent colour and a smaller set of Gaussians for quicker loading.</li>
+          <li>Sizes are in the reconstruction's own units, not metres.</li>
+        </ul>
+      </section>
+
+      <section aria-labelledby="run-title">
+        <h2 id="run-title">Run</h2>
+        <dl class="provenance" id="provenance"></dl>
+      </section>
+
+      <section aria-labelledby="keys-title" class="keys-section">
+        <h2 id="keys-title">Controls</h2>
+        <dl class="keys">
+          <div><dt>Drag</dt><dd>orbit</dd></div>
+          <div><dt>Scroll · pinch</dt><dd>zoom</dd></div>
+          <div><dt>Right-drag · two fingers</dt><dd>pan</dd></div>
+          <div><dt><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></dt><dd>fly; <kbd>Q</kbd> <kbd>E</kbd> down and up, <kbd>Shift</kbd> faster</dd></div>
+          <div id="layer-keys" hidden><dt><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd></dt><dd>Load available views</dd></div>
+          <div><dt><kbd>R</kbd></dt><dd>back to the start view</dd></div>
+        </dl>
+      </section>
+
+      <p class="back-foot"><a href="../index.html"><span aria-hidden="true">←</span> Back to the demo</a></p>
+    </aside>
+  </main>
+  <noscript><p class="noscript">The 3D view needs JavaScript. The <a href="../index.html">demo page</a> includes a still.</p></noscript>
+</body>
+</html>

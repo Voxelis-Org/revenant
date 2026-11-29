@@ -24,6 +24,7 @@ from pipeline.frame_select import FrameSelection
 from pipeline.fsutil import reset_dir
 from pipeline.paths import RunPaths
 from pipeline.reports import StepReport, finish_step_report, write_step_report
+from pipeline.scene import PINHOLE_ID, scene_from_model, upward_coverage_degrees
 from pipeline.settings import CameraSettings, settings_dict
 from pipeline.solve_check import SolveCheckError, SolveCheckResult, apply_solve_check
 from pipeline.tools import ColmapTool, CommandResult
@@ -31,6 +32,10 @@ from pipeline.tools import ColmapTool, CommandResult
 ADVICE_FILM = "film slowly with overlap between views, good light and textured surfaces in view"
 ADVICE_INSTALL = "install COLMAP 4.2.1"
 ADVICE_SHORTER = "film a shorter clip"
+ADVICE_UPWARD = (
+    "The solved frames have limited upward coverage. If upper walls or the ceiling matter, "
+    "include a slow pass with the phone angled up and overlap with the rest of the capture."
+)
 
 MapperName = Literal["global_mapper", "mapper"]
 MAPPERS: tuple[MapperName, ...] = ("global_mapper", "mapper")
@@ -239,8 +244,6 @@ def _chosen(
 
 # --- Undistortion and the Scene_Folder -------------------------------------------------------
 
-PINHOLE_ID = 1  # CAMERA_MODELS[1] == ("PINHOLE", 4)
-
 
 def _undistortion_failed(problem: str) -> StageError:
     return StageError("cameras", f"undistortion failed: {problem}", ADVICE_FILM)
@@ -282,7 +285,9 @@ def _names(values: set[str], limit: int = 5) -> str:
     return ", ".join(shown) + more
 
 
-def scene_problems(scene: Path, solved: ColmapModel, kept: Sequence[str], tol: float) -> list[str]:
+def scene_problems(
+    scene: Path, solved: ColmapModel, kept: Sequence[str], tol: float, *, model: ColmapModel | None = None
+) -> list[str]:
     """Problems of the Scene_Folder against criteria 8.1, 8.2 and 8.4; empty when it is fine.
 
     Checks: every camera is PINHOLE; the image files, the model's images and `kept` are the
@@ -291,10 +296,11 @@ def scene_problems(scene: Path, solved: ColmapModel, kept: Sequence[str], tol: f
     """
     scene = Path(scene)
     images_dir, sparse0 = scene / "images", scene / "sparse" / "0"
-    try:
-        model = read_model(sparse0)
-    except ColmapFormatError as exc:
-        return [f"the scene model could not be read: {exc}"]
+    if model is None:
+        try:
+            model = read_model(sparse0)
+        except ColmapFormatError as exc:
+            return [f"the scene model could not be read: {exc}"]
     problems: list[str] = []
 
     cams = model.cameras
@@ -402,12 +408,21 @@ def solve_cameras(
         report.counts["solve_check"] = result.counts()
 
         undistort(paths, colmap, s, report)
-        problems = scene_problems(paths.scene, solved, result.kept, s.pose_tolerance)
-        if problems:
-            raise _undistortion_failed("; ".join(problems))
-        scene_counts = read_counts(paths.scene_sparse)
-        report.counts["scene_images"] = scene_counts.images
-        report.counts["scene_points3d"] = scene_counts.points3d
+        try:
+            model = read_model(paths.scene_sparse)
+            problems = scene_problems(paths.scene, solved, result.kept, s.pose_tolerance, model=model)
+            if problems:
+                raise _undistortion_failed("; ".join(problems))
+            scene = scene_from_model(paths.scene, model)
+        except ColmapFormatError as exc:
+            raise _undistortion_failed(f"the scene model could not be read: {exc}") from exc
+        coverage = upward_coverage_degrees(scene, s.min_up_agreement)
+        report.counts["upward_coverage_degrees"] = coverage
+        if coverage is not None and coverage < s.min_upward_degrees:
+            report.counts["capture_warning"] = ADVICE_UPWARD
+        point_count = len(model.points3d.ids)
+        report.counts["scene_images"] = len(scene.names)
+        report.counts["scene_points3d"] = point_count
     except BaseException as exc:
         finish_step_report(report, status="failed", seconds=time.monotonic() - start, error=exc)  # type: ignore[arg-type]
         write_step_report(paths, report)
@@ -418,7 +433,7 @@ def solve_cameras(
     return SceneSummary(
         placed=placed,
         kept=len(result.kept),
-        points3d=scene_counts.points3d,
+        points3d=point_count,
         mapper_used=mapped.mapper_used,
         models=mapped.models,
         solve=result,

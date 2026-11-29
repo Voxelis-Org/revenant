@@ -41,7 +41,7 @@ from pipeline.paths import volume_run_dir  # noqa: E402
 
 _REPO = Path(__file__).resolve().parents[2]  # read lazily, only when Modal builds the image
 
-train_image = (
+train_base_image = (
     modal.Image.from_registry(f"{BASE_IMAGE}@{BASE_IMAGE_DIGEST}", add_python=PYTHON)
     .run_commands(  # apt from a fixed snapshot: transitive packages are fixed too
         # jammy-updates and jammy-security too: the base image's libc6 comes from them, and
@@ -62,8 +62,8 @@ train_image = (
         "test \"$(cuobjdump --list-elf $(python -c 'import gsplat.csrc as c; print(c.__file__)')"
         " | grep -o 'sm_[0-9]*' | sort -u | tr '\\n' ' ')\" = 'sm_80 sm_86 sm_89 sm_90 '",
     )
-    .add_local_python_source("pipeline", "infra")  # last: Modal adds local sources at container start
 )
+train_image = train_base_image.add_local_python_source("pipeline", "infra")
 
 # Clean and check need numpy, scipy and Pillow only: a small CPU image, versions as in pyproject.toml.
 post_image = (
@@ -100,7 +100,7 @@ runs_volume = modal.Volume.from_name(VOLUME_NAME, create_if_missing=True)
     cpu=4.0,
     memory=32768,
 )
-def train(commit_name: str, run_id: str, settings: dict) -> dict:
+def train(commit_name: str, run_id: str, settings: dict, *, prior_info: dict | None = None) -> dict:
     """Validates both ids, reloads the volume, trains runs/<commit>/<run_id>/scene, writes
     splat/trained.ply and train.json there, commits the volume and returns
     {"sha256", "report", "volume_path"}."""
@@ -119,7 +119,7 @@ def train(commit_name: str, run_id: str, settings: dict) -> dict:
         print(line, flush=True)
 
     plan = trainer.make_plan(dict(settings), read_scene(scene_dir))
-    report = dict(trainer.train_scene(scene_dir, out_ply, plan, log))
+    report = dict(trainer.train_scene(scene_dir, out_ply, plan, log, prior_info=prior_info))
     # Plain JSON types only: torch values (TorchVersion, tensors) cannot be unpickled on the Mac,
     # which has no torch (found on run 20261120-130930-993221 after a finished training).
     report = json.loads(json.dumps(report, default=str))
@@ -252,7 +252,7 @@ def register_step(newer: str, job_id: str) -> dict:
     cpu=4.0,
     memory=32768,
 )
-def train_placed(newer: str, job_id: str, settings: dict) -> dict:
+def train_placed(newer: str, job_id: str, settings: dict, *, prior_info: dict | None = None) -> dict:
     """Trains runs/<newer>/<job>/placed/scene (the newer commit in the older frame) into
     placed/trained.ply with the commit's own train settings. Returns the train report."""
     from infra.modal import trainer
@@ -264,7 +264,9 @@ def train_placed(newer: str, job_id: str, settings: dict) -> dict:
     scene_dir = job_dir / "placed" / "scene"
     out_ply = job_dir / "placed" / "trained.ply"
     plan = trainer.make_plan(dict(settings), read_scene(scene_dir))
-    report = dict(trainer.train_scene(scene_dir, out_ply, plan, lambda line: print(line, flush=True)))
+    report = dict(
+        trainer.train_scene(scene_dir, out_ply, plan, lambda line: print(line, flush=True), prior_info=prior_info)
+    )
     report = json.loads(json.dumps(report, default=str))
     report["sha256"] = sha256_file(out_ply)
     atomic_write_json(job_dir / "placed" / "train.json", report)
@@ -333,7 +335,9 @@ def clean_placed(newer: str, job_id: str) -> dict:
     runs_volume.reload()
     placed = job_dir / "placed"
     counts = dataclasses.asdict(
-        clean_splat(placed / "trained.ply", placed / "clean.ply", Settings().clean, scipy_kdtree)
+        clean_splat(
+            placed / "trained.ply", placed / "clean.ply", Settings().clean, scipy_kdtree, scene_dir=placed / "scene"
+        )
     )
     atomic_write_json(placed / "clean.json", counts)
     runs_volume.commit()

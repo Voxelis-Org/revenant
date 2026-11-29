@@ -1,0 +1,92 @@
+{
+  "run": {
+    "older": "test2-a",
+    "newer": "test2-b",
+    "older_run": "20261121-083315-a0a434",
+    "newer_run": "20261120-181614-9ed048",
+    "diff_seconds": 127.7,
+    "diff_date": "2026-11-21",
+    "added": 3453,
+    "removed": 12957,
+    "unfilmed": 5835,
+    "same_share": 0.7263,
+    "region_counts": {
+      "added": 1,
+      "removed": 3
+    }
+  },
+  "up": [
+    -0.1259,
+    -0.6342,
+    -0.7629
+  ],
+  "up_from": "133 cameras of test2-a, assumed roll-free",
+  "roll_deg_median": 3.6,
+  "roll_deg_p90": 9.5,
+  "viewpoints": [
+    {
+      "label": "Overhead (camera 000606)",
+      "image": "000606.jpg",
+      "position": [
+        -3.616,
+        0.3665,
+        0.4158
+      ],
+      "look": [
+        -0.3811,
+        0.6506,
+        3.3962
+      ],
+      "roll_deg": 1.6,
+      "fov_x_deg": 54.93,
+      "fov_y_deg": 32.4
+    },
+    {
+      "label": "Front (camera 000087)",
+      "image": "000087.jpg",
+      "position": [
+        0.657,
+        2.8904,
+        -3.0247
+      ],
+      "look": [
+        0.6359,
+        2.0536,
+        2.8017
+      ],
+      "roll_deg": 4.6,
+      "fov_x_deg": 54.93,
+      "fov_y_deg": 32.4
+    }
+  ],
+  "files": {
+    "diff": {
+      "file": "desk-diff-redacted.splat",
+      "gaussians": 218030,
+      "bytes": 6976960,
+      "sha256": "6ac3b8cc2354363d3783ac5730ada9999e6c22f08c91096356341d886ac0f0b1"
+    }
+  },
+  "export": {
+    "date": "2026-11-29",
+    "modal_app": "revenant-export",
+    "budget": 250000,
+    "keep_labels": [
+      2,
+      3,
+      5
+    ],
+    "labels_in_diff": {
+      "same": 832292,
+      "added": 3453,
+      "removed": 12957,
+      "unfilmed": 5835
+    },
+    "seconds": {
+      "diff": 1.9,
+      "before": 1.68,
+      "after": 1.87
+    },
+    "wall_seconds": 23.3
+  }
+}

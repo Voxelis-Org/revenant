@@ -20,11 +20,13 @@
    trim still ends, drop jolts, spread picks by motion, mask what is fixed to the camera.
 3. colmap: SIFT on equalised grey copies, sequential matching (overlap 15-25), global mapper,
    keep the largest model, undistort to pinhole `scene/sparse/0` + `scene/images`.
-4. solve_check: drop images not tied to the main group (pairs sharing < 30 points).
+4. solve_check: drop images not tied to the main group (pairs sharing < 30 points). Report
+   limited upward coverage after undistortion when the poses agree on the estimated up axis.
 5. align: level and centre the scene (rigid, scale 1).
-6. train (**GPU**): gsplat, SfM init, L1 + 0.2 SSIM, writes a standard 3DGS PLY.
-7. cleanup: drop non-finite, near-invisible (opacity < 0.005) and isolated splats;
-   refuse to remove more than 70 %.
+6. train (**GPU**): gsplat, SfM init, L1 + 0.2 SSIM, writes a standard 3DGS PLY. Optional
+   depth on Modal GPU and wall refinement on CPU provide extra seeds and depth supervision.
+7. cleanup: drop non-finite, faint (opacity < 0.005, with a surface guard) and isolated splats,
+   then those whose centres land inside fewer than two training frames. Refuse to remove more than 70 %.
 
 Details, defaults and known failure cases: `docs/reconstruction-notes.md`.
 

@@ -1,0 +1,11 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "revenant": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": ["--from", "git+https://github.com/Voxelis-Org/revenant", "revenant", "mcp"],
+      "env": { "REVENANT_OUTPUTS": "${REVENANT_OUTPUTS}" }
+    }
+  }
+}
