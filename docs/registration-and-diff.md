@@ -51,8 +51,17 @@ placement and train settings match. `--redo-registration` recomputes both.
 
 ## Diff (`pipeline/diff.py`, Modal `diff_step` on an A10)
 
-1. Fine alignment: trimmed ICP of the solid (opacity > 0.7) Gaussian centres inside the
-   filmed box, radius from 1.5 % to 0.1 % of the box; kept only when it lowers the distance.
+The box clip, the alignment warning, the physical cluster floor and the colour evidence
+(2026-12-01) are tested on CPU only; no real pair has measured them yet.
+
+1. The filmed box: 2-98 % of both commits' SfM points grown by 10 %, then clipped to the
+   cameras' own box grown by 2x the median point-to-camera distance (2026-12-01; points seen
+   through a window had stretched the furnished-room box to 42 units around a 6-unit room).
+   Fine alignment: trimmed ICP of the solid (opacity > 0.7) Gaussian centres inside the
+   filmed box, radius from 1.5 % to 0.1 % of the box; kept only when it lowers the distance. A
+   fine alignment that moves the newer splat over 3 % of the box or turns it over 2° sets
+   `alignment_uncertain` in `diff.json`, and the CLI warns that the diff may miss or invent
+   changes.
 2. Every Gaussian is projected into up to 150 views per commit, against gsplat depth renders
    at 640 px (pixels covered under 60 % give no evidence).
    - **On the surface**: within 2 % depth of its own render in at least 2 of its own views.
