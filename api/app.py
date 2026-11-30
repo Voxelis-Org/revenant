@@ -41,7 +41,7 @@ from api.common import (
     check_name,
 )
 from pipeline.fsutil import atomic_open, file_lock, inside
-from pipeline.settings import DEFAULT_PRIOR_MODE, PRIOR_MODES
+from pipeline.settings import PRIOR_MODES
 
 API_PREFIX = ("api", "v1")
 CHUNK = 1 << 20  # uploads are read and files sent in 1 MiB pieces
@@ -418,10 +418,10 @@ class App:
         if "__" in commit:  # outputs/_diffs/<older>__<newer> would be ambiguous (docs/api.md)
             raise BadRequest(f"a new commit name cannot contain '__' (diff folders join two names with it): {commit!r}")
         want_diff = diff_wanted(req.query)
-        prior_values = req.query.get("priors", [DEFAULT_PRIOR_MODE])
+        prior_values = req.query.get("priors", ["none"])
         if len(prior_values) != 1 or prior_values[0] not in PRIOR_MODES:
             raise BadRequest("priors must be none, depth or walls")
-        geometry = {"priors": prior_values[0]}
+        geometry = {"priors": prior_values[0]} if prior_values[0] != "none" else {}
         if (self.root / commit).exists() or (self.root / commit).is_symlink():
             raise Conflict(f"commit name {commit!r} is already used by outputs/{commit}")
         taken = store.place_of(self.root, commit)

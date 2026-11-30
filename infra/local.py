@@ -86,15 +86,6 @@ def geometry_weights() -> Path:
     return weights
 
 
-def geometry_problem() -> str | None:
-    """Why depth priors cannot run on this workstation (the optional MoGe-2 install), or None."""
-    try:
-        geometry_weights()
-    except UsageError as exc:
-        return str(exc)
-    return None
-
-
 def doctor(priors: str) -> None:
     for name, tool in (("FFmpeg", FfmpegDecoder()), ("FFprobe", FfprobeTool())):
         if not (version := tool.version()):
@@ -113,10 +104,7 @@ def train(scene_dir: Path, out_ply: Path, settings: dict) -> dict:
 
     mode = settings["prior_mode"]
     prior_info = {"requested": mode, "used": "none"}
-    problem = geometry_problem() if mode != "none" else None
-    if problem:  # depth priors are the default; without the optional install, train from SfM (as Modal does on failure)
-        prior_info["warning"] = f"Depth priors unavailable ({problem})."
-    elif mode != "none":
+    if mode != "none":
         root = scene_dir.parent
         prior_info["depth"] = depth_for_scene(root, geometry_weights())
         if not prior_info["depth"]["fitted_frames"]:

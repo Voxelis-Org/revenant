@@ -103,10 +103,8 @@ unchanged and the app loads the PLYs.
 
 ## Optional depth and wall priors
 
-Depth priors are the default prior mode (2026-12-01). Without this install, a local commit
-prints a note and trains from the COLMAP points (the train report records the fallback), as
-`--priors none` does. For **Depth priors** or **Depth + wall refinement**, install the pinned
-MoGe-2 runtime in the active Revenant environment. Pass
+Standard training uses the COLMAP points. If you want **Depth priors** or **Depth + wall
+refinement**, install the pinned MoGe-2 runtime in the active Revenant environment. Pass
 `--python .venv/bin/python` as shown when running the install from the source checkout.
 
 ```sh

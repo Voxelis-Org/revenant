@@ -11,11 +11,6 @@ from dataclasses import dataclass
 
 GAUSSIAN_CAP = 3_000_000  # proposed, unmeasured; ~0.75 GB at SH 3 so an 8 GB Mac can clean it
 PRIOR_MODES = ("none", "depth", "walls")
-# T8 (2026-12-01): depth priors by default, as omnisplat's site jobs and Voxelis-Kiroween train
-# (plain walls and floors came out fuzzy without them). Not yet measured against "none" on a
-# Revenant room capture (plan T12). A run that cannot fit or load them trains from SfM points
-# and its train report says why; `--priors none` keeps the old path (glass, mirrors).
-DEFAULT_PRIOR_MODE = "depth"
 
 
 @dataclass(frozen=True)
@@ -98,7 +93,7 @@ class TrainSettings:
     # Near plane as a share of the median SfM point depth (earlier work's site default 0.03;
     # gsplat's fixed 0.01 lets splats sit right in front of a camera).
     near_plane_share: float = 0.03
-    prior_mode: str = DEFAULT_PRIOR_MODE  # see DEFAULT_PRIOR_MODE (was "none" until 2026-12-01)
+    prior_mode: str = "none"  # learned priors are opt-in until validated on Revenant room captures
     prior_weight: float = 0.08  # proposed log-depth loss weight; fades before the final training phase
     # Starting points backprojected from calibrated depth (was 4096). Voxelis-Kiroween backprojects up
     # to 500k (a third of its splat budget); a third of the 1M MCMC cap here. SfM alone gave 3-5k
@@ -304,7 +299,7 @@ DEFAULT_PRESET = "default"
 
 
 def preset_settings(
-    preset: str = DEFAULT_PRESET, *, prior_mode: str = DEFAULT_PRIOR_MODE, train_options: dict | None = None
+    preset: str = DEFAULT_PRESET, *, prior_mode: str = "none", train_options: dict | None = None
 ) -> Settings:
     """The Settings of a commit: the preset's frame and training values, then `prior_mode` and the
     explicit `train_options` (parse_train_options) on top. Unknown presets raise ValueError."""

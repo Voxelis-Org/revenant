@@ -120,9 +120,7 @@ densification thresholds.
 
 ## Optional geometry priors
 
-Depth priors are the default since 2026-12-01 (plan T8; tested on CPU, not yet measured
-against `--priors none` on a room capture). When they cannot be fitted or loaded, training uses
-SfM points and the train report records the warning. `--priors depth` estimates depth with MoGe-2 ViT-B Normal, on Modal or on the local GPU after the [optional install](local.md#optional-depth-and-wall-priors).
+Use `revenant commit … --priors depth` to estimate depth with MoGe-2 ViT-B Normal, on Modal or on the local GPU after the [optional install](local.md#optional-depth-and-wall-priors).
 Each frame is calibrated to the COLMAP points that frame observed. The fit compares inverse
 depths robustly and keeps only frames with enough agreeing points. Missing pixels stay missing.
 The model source and weights are pinned, and the image verifies the checkpoint hash at build time.

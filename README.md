@@ -72,13 +72,13 @@ Choose a reconstruction mode on each commit, on either backend. For diffs, Reven
 
 | CLI flag | Upload form | Training geometry |
 | --- | --- | --- |
-| `--priors depth` (default since 2026-12-01) | Depth priors (default) | Calibrates MoGe-2 depth to observed COLMAP points |
-| `--priors none` | Standard | Starts from COLMAP points |
+| `--priors none` (default) | Standard | Starts from COLMAP points |
+| `--priors depth` | Depth priors | Calibrates MoGe-2 depth to observed COLMAP points |
 | `--priors walls` | Depth + wall refinement | Tests planar depth corrections across separate camera views |
 
 `--preset fast|default|quality` (CLI only) sets the frame cap, training steps and splat cap together: 120 / 7k / 1M, 150 / 15k / 1M (the default) or 200 / 30k / 2M. These values have not been measured against each other yet. A `--train-option KEY=VALUE` overrides the preset, and the commit report records both.
 
-Depth and wall refinement add GPU work; when depth cannot be fitted or loaded, the commit trains from COLMAP points and its report says why. The new default has not yet been measured against `none` on a room capture; use `--priors none` for glass or mirrors. Local projects need the optional MoGe-2 install described in the [local guide](docs/local.md#optional-depth-and-wall-priors). The commit report records the mode used and explains any fallback. To upload from the browser, run `revenant gui` in a local project. For Modal, stop the viewing server and start it with `REVENANT_APPROVED_SPEND=1 uv run revenant serve`. Create a place and choose **Add a commit**. With the follow-up option selected, a successful capture queues a diff against the previous commit when a job slot is available. [Geometry priors](docs/reconstruction-notes.md#optional-geometry-priors) · [Web app guide](docs/web.md)
+Depth and wall refinement add GPU work. Local projects need the optional MoGe-2 install described in the [local guide](docs/local.md#optional-depth-and-wall-priors). The commit report records the mode used and explains any fallback. To upload from the browser, run `revenant gui` in a local project. For Modal, stop the viewing server and start it with `REVENANT_APPROVED_SPEND=1 uv run revenant serve`. Create a place and choose **Add a commit**. With the follow-up option selected, a successful capture queues a diff against the previous commit when a job slot is available. [Geometry priors](docs/reconstruction-notes.md#optional-geometry-priors) · [Web app guide](docs/web.md)
 
 ## Review evidence and read history
 

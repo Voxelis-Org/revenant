@@ -17,14 +17,7 @@ from pipeline.paths import COMMIT_NAME, NAME_JOIN, diff_dir, outputs_root, run_p
 from pipeline.project import OUTPUTS_ENV, Project, find_project, init_project
 from pipeline.reports import read_report
 from pipeline.run import FolderState, RunRequest, folder_state, run_commit
-from pipeline.settings import (
-    DEFAULT_PRESET,
-    DEFAULT_PRIOR_MODE,
-    PRESETS,
-    PRIOR_MODES,
-    parse_train_options,
-    preset_settings,
-)
+from pipeline.settings import DEFAULT_PRESET, PRESETS, PRIOR_MODES, parse_train_options, preset_settings
 from pipeline.spend_gate import ENV_VAR, approved
 from pipeline.tools import ColmapCli, FfmpegDecoder, FfprobeTool, ModalTool, SubprocessChildRunner, Tools
 
@@ -45,12 +38,7 @@ def build_parser() -> argparse.ArgumentParser:
     commit.add_argument("video", help="path to the video file")
     commit.add_argument("--name", required=True, help=f"the Commit_Name, matching {COMMIT_NAME.pattern}")
     commit.add_argument("--until", choices=["cameras"], help="stop after the cameras step (no training)")
-    commit.add_argument(
-        "--priors",
-        choices=PRIOR_MODES,
-        default=DEFAULT_PRIOR_MODE,
-        help=f"geometry priors (default {DEFAULT_PRIOR_MODE}; none trains from camera-solve points only)",
-    )
+    commit.add_argument("--priors", choices=PRIOR_MODES, default="none", help="optional depth or wall-refined geometry")
     commit.add_argument(
         "--preset",
         choices=list(PRESETS),
@@ -250,11 +238,11 @@ def _commit(args: argparse.Namespace, root: Path, project: Project | None, *, lo
                 if video.resolve().parent != upload.resolve():
                     raise UsageError(f"{args.name!r} is reserved for a video added through the web app")
         if local and args.until is None:
-            from infra.local import check_cuda, geometry_problem, train
+            from infra.local import check_cuda, geometry_weights, train
 
             print(f"Local GPU: {check_cuda()}", flush=True)
-            if args.priors != "none" and (problem := geometry_problem()):
-                print(f"geometry: {args.priors} priors unavailable here, training from camera-solve points ({problem})")
+            if args.priors != "none":
+                geometry_weights()
             tools.local_train = train
         outcome = run_commit(req, outputs_root=root, tools=tools, settings=settings, env=os.environ)
         if outcome.exit_code == 0 and project and args.until is None:

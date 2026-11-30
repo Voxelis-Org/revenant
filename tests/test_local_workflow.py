@@ -88,25 +88,3 @@ def test_project_commit_history_diff_and_registration_reuse(
     assert cli.main([*diff, "--redo-registration"]) == 1
     assert not (folder / "diff.ply").exists()
     assert json.loads((folder / "report.json").read_text())["reason"] == "no overlap"
-
-
-def test_default_depth_priors_fall_back_without_moge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """T8: depth is the default prior mode; a workstation without the optional MoGe-2 install
-    trains from camera-solve points and says so, as a Modal run does when depth fails."""
-    import infra.modal.trainer as trainer
-    import pipeline.scene as scene_module
-
-    seen: dict = {}
-    monkeypatch.setattr(local, "geometry_problem", lambda: "MoGe-2 is not installed")
-    monkeypatch.setattr(local, "depth_for_scene", lambda *a: pytest.fail("depth needs MoGe-2"))
-    monkeypatch.setattr(scene_module, "read_scene", lambda path: "scene")
-    monkeypatch.setattr(trainer, "make_plan", lambda settings, scene: settings)
-
-    def train_scene(scene_dir: Path, out: Path, plan: dict, log: object, *, prior_info: dict) -> dict:
-        seen.update(prior_info)
-        return {"geometry": prior_info}
-
-    monkeypatch.setattr(trainer, "train_scene", train_scene)
-    local.train(tmp_path / "scene", tmp_path / "trained.ply", {"prior_mode": "depth"})
-    assert seen["requested"] == "depth" and seen["used"] == "none"
-    assert "MoGe-2 is not installed" in seen["warning"]

@@ -137,16 +137,6 @@ def test_failed_gate_makes_no_modal_call_and_changes_nothing(tmp_path: Path, mon
     assert report["trained_gaussians"] is None
 
 
-def test_continue_command_keeps_priors_none_but_not_the_default(tmp_path: Path) -> None:
-    from pipeline.settings import preset_settings
-
-    video, outputs = make_video(tmp_path / "in"), tmp_path / "outputs"
-    out = commit(video, outputs, fake_tools(CountingFactory()), env={}, settings=preset_settings(prior_mode="none"))
-    assert out.exit_code == 3 and any(line.endswith(f"--name {COMMIT} --priors none") for line in out.stdout)
-    out = commit(video, outputs, fake_tools(CountingFactory()), env={})
-    assert out.exit_code == 3 and not any("--priors" in line for line in out.stdout)
-
-
 def test_reused_frames_with_another_frame_cap_are_flagged(tmp_path: Path) -> None:
     from pipeline.settings import preset_settings
 

@@ -48,7 +48,7 @@ adopted into a place.
 | GET `/places` | | `{"places": [place_item]}` |
 | POST `/places` | `{"place": str, "commits": [str]}` (commits optional, existing completed commits) | 201 place_detail |
 | GET `/places/<place>` | | place_detail, each commit with `"job"`: its latest job or null |
-| PUT `/places/<place>/commits/<commit>` | raw video bytes. `diff=0` skips the follow-up. Optional `priors` accepts `none`, `depth` (the default since 2026-12-01) or `walls`. | 202 `{"commit": commit_summary, "job": job}` |
+| PUT `/places/<place>/commits/<commit>` | raw video bytes. `diff=0` skips the follow-up. Optional `priors` accepts `none`, `depth` or `walls`. | 202 `{"commit": commit_summary, "job": job}` |
 | DELETE `/places/<place>/commits/<commit>` | | 200 place_detail (manifest only; outputs stay) |
 | GET `/commits` | | `{"commits": [commit_summary]}` |
 | GET `/commits/<commit>` | | the Report with step seconds, `loss_log`, `dropped_names`, `has_splat`, `has_view` (a `splat/clean.sog` viewing copy not older than the PLY), capture coverage and training `geometry` when available |
@@ -168,8 +168,7 @@ plus pending place commits, by name), `commit_report(root, name) -> dict`,
 **`api/jobs.py`**: `JobQueue(root, launcher, *, approved: bool, max_jobs: int = 5,
 env: Mapping[str, str] | None = None, clock=time.time)` with `approved` (property),
 `jobs_left() -> int`, `check_can_submit()` (SpendRefused / JobLimit),
-`submit_commit(commit, video, *, place=None, then_diff=None, priors="depth") -> dict` (passes
-`--priors` to the CLI unless it is the default),
+`submit_commit(commit, video, *, place=None, then_diff=None, priors="none") -> dict`,
 `submit_diff(older, newer, *, parent=None) -> dict` (409 when the same commit or pair already has
 a queued or running job), `get(job_id) -> dict`, `list(limit=50) -> list[dict]`,
 `latest_for(commit) -> dict | None` (commit jobs by `commit`, diff jobs by `newer`),

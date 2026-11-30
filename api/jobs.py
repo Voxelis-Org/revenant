@@ -28,7 +28,7 @@ from api.common import JOB_ID, JOBS_FOLDER, ApiError, BadRequest, Conflict, JobL
 from pipeline.fsutil import atomic_write_json
 from pipeline.paths import diff_dir, run_paths
 from pipeline.reports import read_report
-from pipeline.settings import DEFAULT_PRIOR_MODE, PRIOR_MODES
+from pipeline.settings import PRIOR_MODES
 from pipeline.spend_gate import ENV_VAR
 
 REPO_ROOT = Path(pipeline.__file__).resolve().parents[1]  # the children's working folder
@@ -228,7 +228,7 @@ class JobQueue:
         *,
         place: str | None = None,
         then_diff: str | None = None,
-        priors: str = DEFAULT_PRIOR_MODE,
+        priors: str = "none",
     ) -> dict:
         """Queue `revenant commit <video> --name <commit>`; with `then_diff`, a succeeded job queues
         the diff `then_diff` -> `commit`."""
@@ -242,7 +242,7 @@ class JobQueue:
         args = ["commit", str(Path(video).absolute()), "--name", commit]
         if priors not in PRIOR_MODES:
             raise BadRequest("priors must be none, depth or walls")
-        if priors != DEFAULT_PRIOR_MODE:  # the CLI's default; "none" is passed explicitly
+        if priors != "none":
             args.extend(("--priors", priors))
         if self.local:
             args.append("--local")

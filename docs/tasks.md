@@ -109,7 +109,7 @@ setting that hurts can be dropped:
 
 - [x] **T6 Per-image exposure** (`exposure_lr` 0.001), from omnisplat `gsplat_trainer.py`.
 - [x] **T7 erank regularizer** (0.01, starting at about 23% of the run), from omnisplat / Voxelis.
-- [x] **T8 Depth priors on by default** (`--priors depth` becomes the default; `--priors none`
+- [ ] **T8 Depth priors on by default** (`--priors depth` becomes the default; `--priors none`
       remains). The MoGe-2 code already exists (`infra/modal/geometry.py`); it was only opt-in.
 - [x] **T9 Dense starting points.** Backproject the calibrated depth into up to 500k starting
       Gaussians (Voxelis `train/backproject.py`, share 1/3). Biggest effect when the SfM cloud is under
@@ -127,10 +127,8 @@ setting that hurts can be dropped:
 
 ### Day 3 — diff that finds real changes
 
-- [x] **T13 Matched geometry on both sides.** Both commits of a diff must use the same prior mode
+- [ ] **T13 Matched geometry on both sides.** Both commits of a diff must use the same prior mode
       (already supported; make it the default with T8). Retrain the bedroom and lounge pairs.
-      *(Code done with T8: the placed newer commit trains with the mode the older one used. The
-      retrain is still a paid run.)*
 - [x] **T14 Tighter box.** Build the diff box from the cleaned splats' 2-98% extent of
       *multi-view* Gaussians, not from SfM points plus padding. This makes the 400-cell grid about 5×
       finer.
