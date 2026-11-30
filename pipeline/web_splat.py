@@ -23,7 +23,7 @@ from pathlib import Path
 
 import numpy as np
 
-from pipeline.diff import ADDED, REMOVED, SH_C0, UNFILMED, sigmoid
+from pipeline.diff import ADDED, APPEARANCE, REMOVED, SH_C0, UNFILMED, sigmoid
 from pipeline.fsutil import atomic_write_bytes
 from pipeline.splat_ply import GaussianArrays
 
@@ -43,9 +43,10 @@ class WebSplatSettings:
     # within the demo's ~24 MB download budget (the public demo's target); the
     # desk splats hold 841,571 to 864,312 Gaussians (outputs/_diffs/test2-a__test2-b/diff.json).
     budget: int = 250_000
-    # diff.ply labels (pipeline.diff) written whatever the budget: added (green), removed (red)
-    # and unfilmed (grey). 22,245 Gaussians in the test2-a -> test2-b diff (diff.json counts).
-    keep_labels: tuple[int, ...] = (ADDED, REMOVED, UNFILMED)
+    # diff.ply labels (pipeline.diff) written whatever the budget: added (green), removed (red),
+    # changed appearance (amber) and unfilmed (grey). 22,245 Gaussians in the test2-a -> test2-b
+    # diff (diff.json counts; that run had no colour check).
+    keep_labels: tuple[int, ...] = (ADDED, REMOVED, APPEARANCE, UNFILMED)
 
 
 @dataclass(frozen=True)

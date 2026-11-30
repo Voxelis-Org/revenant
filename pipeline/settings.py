@@ -225,7 +225,21 @@ class DiffSettings:
     # 6-unit room, 3.0 degrees, and no change found).
     max_fine_shift: float = 0.03
     max_fine_turn_deg: float = 2.0
-    tint: float = 0.7  # share of the tint colour in added (green) and removed (red) parts
+    tint: float = 0.7  # share of the tint colour in added (green), removed (red) and appearance (amber) parts
+    # Colour evidence (T16, 2026-12-01; proposed, unmeasured). A newer Gaussian the depth test
+    # calls the same is "changed appearance" when the two commits' floater-free renders, from the
+    # same camera (both videos' cameras), differ in colour where it lies on both surfaces: a
+    # curtain or poster swapped. Each view's colours are first matched by a per-channel gain
+    # (exposure and white balance), then compared as a CIE76 Lab distance with lightness weighted
+    # by colour_luma_weight, after a box blur of colour_blur pixels (small misalignments of texture).
+    colour_check: bool = True  # proposed: False skips the extra renders (geometry-only diff, as before)
+    colour_margin: float = 20.0  # proposed: Lab distance over which a view calls the colour different
+    colour_luma_weight: float = 0.5  # proposed: lightness counts half (shading differs between trainings)
+    colour_depth_margin: float = 0.03  # proposed: relative depth to both rendered surfaces for a view to compare
+    min_colour_views: int = 3  # proposed: views that call it different, at least ...
+    colour_share: float = 0.7  # proposed: ... and this share of the views that compared it (like gone_share)
+    colour_blur: int = 2  # proposed: box blur radius, pixels of the max_edge renders
+    colour_min_pixels: int = 50  # proposed: fewer compared pixels in a view: no gain match, the view is skipped
 
 
 @dataclass(frozen=True)

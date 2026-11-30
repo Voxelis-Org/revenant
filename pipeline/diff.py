@@ -17,14 +17,20 @@ them. Every Gaussian of both splats is judged per camera view, with depth render
 4. Gone Gaussians are grouped on a voxel grid; a group counts with at least `min_cluster` of
    them, and then its loosely gone neighbours come along so the whole object is marked. Slivers
    along an edge (a lid a little more open) are dropped.
+5. Colour evidence (T16): a newer Gaussian the depth test calls the same is rendered by both
+   commits' floater-free splats from both videos' cameras. Where it lies on both rendered
+   surfaces, the two colours are compared (per-view gain match for exposure, then a Lab distance).
+   Different in at least `min_colour_views` views and `colour_share` of those compared: changed
+   appearance (a curtain or a poster swapped), grouped like the gone ones.
 
 Before the comparison the newer splat is refined onto the older one by trimmed ICP of their
 solid Gaussians' centres (what changed stays out of the trimmed share).
 
-Shown (product.md): the newer commit as filmed, its added parts tinted green; the removed parts
-of the older commit solid red where they stood; the older parts the newer video never looked at
-in grey. Floaters (Gaussians floating in front of their own surface in most of their views) are
-left out of the diff and of the aligned copies, so the views show no garbage.
+Shown (product.md): the newer commit as filmed, its added parts tinted green and its parts of
+changed appearance amber; the removed parts of the older commit solid red where they stood; the
+older parts the newer video never looked at in grey. Floaters (Gaussians floating in front of
+their own surface in most of their views) are left out of the diff and of the aligned copies, so
+the views show no garbage.
 
 The renderer comes in as a factory (gsplat on the Modal GPU, a numpy z-buffer in tests).
 """
@@ -41,11 +47,19 @@ from pipeline.settings import DiffSettings
 from pipeline.splat_ply import GaussianArrays
 
 SH_C0 = 0.28209479177387814
-SAME, ADDED, REMOVED, UNFILMED, FLOATER = 1, 2, 3, 5, 7
-NAMES = {SAME: "same", ADDED: "added", REMOVED: "removed", UNFILMED: "unfilmed", FLOATER: "floater"}
+SAME, ADDED, REMOVED, APPEARANCE, UNFILMED, FLOATER = 1, 2, 3, 4, 5, 7
+NAMES = {
+    SAME: "same",
+    ADDED: "added",
+    REMOVED: "removed",
+    APPEARANCE: "appearance",
+    UNFILMED: "unfilmed",
+    FLOATER: "floater",
+}
 MARGINS = (0.01, 0.02, 0.03, 0.05, 0.08)  # relative depth margins the evidence is counted at
 GREEN = np.array([0.1, 1.0, 0.3])  # added (earlier work's ADDED_TINT)
 RED = np.array([1.0, 0.12, 0.2])  # removed (earlier work's REMOVED_TINT)
+AMBER = np.array([1.0, 0.7, 0.05])  # changed appearance (T16; web/viewer.js APPEARANCE "#ffb30d")
 
 # (world_to_cam 4x4, K 3x3, width, height) -> (rgb (H, W, 3), depth (H, W), alpha (H, W))
 Render = Callable[[np.ndarray, np.ndarray, int, int], tuple[np.ndarray, np.ndarray, np.ndarray]]
@@ -174,23 +188,28 @@ def camera_views(scene: TrainingScene, max_views: int, max_edge: int) -> list[Vi
     return out
 
 
-def depth_relation(xyz: np.ndarray, view: View, depth: np.ndarray, alpha: np.ndarray, min_alpha: float) -> np.ndarray:
-    """(rendered depth - Gaussian depth) / Gaussian depth at each centre's pixel; NaN where the
-    centre is out of view or the pixel is covered less than `min_alpha`. Pure."""
+def pixels(xyz: np.ndarray, view: View) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """(index, u, v, depth) of the centres `xyz` in front of the camera and inside the image:
+    their row in `xyz`, integer pixel column and row, and camera depth. Pure."""
     w2c, k, w, h = view
     p = xyz @ w2c[:3, :3].T.astype(xyz.dtype) + w2c[:3, 3].astype(xyz.dtype)
     z = p[:, 2]
-    rel = np.full(len(xyz), np.nan, dtype=np.float32)
     front = z > 1e-6
     with np.errstate(divide="ignore", invalid="ignore"):
         u = np.floor(k[0, 0] * p[:, 0] / z + k[0, 2])
         v = np.floor(k[1, 1] * p[:, 1] / z + k[1, 2])
-    inside = front & (u >= 0) & (u < w) & (v >= 0) & (v < h)
-    idx = np.flatnonzero(inside)
-    ui, vi = u[idx].astype(np.int64), v[idx].astype(np.int64)
+    idx = np.flatnonzero(front & (u >= 0) & (u < w) & (v >= 0) & (v < h))
+    return idx, u[idx].astype(np.int64), v[idx].astype(np.int64), z[idx]
+
+
+def depth_relation(xyz: np.ndarray, view: View, depth: np.ndarray, alpha: np.ndarray, min_alpha: float) -> np.ndarray:
+    """(rendered depth - Gaussian depth) / Gaussian depth at each centre's pixel; NaN where the
+    centre is out of view or the pixel is covered less than `min_alpha`. Pure."""
+    rel = np.full(len(xyz), np.nan, dtype=np.float32)
+    idx, ui, vi, zi = pixels(xyz, view)
     covered = alpha[vi, ui] >= min_alpha
-    idx, ui, vi = idx[covered], ui[covered], vi[covered]
-    rel[idx] = (depth[vi, ui] - z[idx]) / z[idx]
+    idx, ui, vi, zi = idx[covered], ui[covered], vi[covered], zi[covered]
+    rel[idx] = (depth[vi, ui] - zi) / zi
     return rel
 
 
@@ -263,6 +282,103 @@ def floaters(own: Evidence, own_clean: Evidence, s: DiffSettings) -> np.ndarray:
     of its views (free space between the camera and the scene). Pure."""
     g, _ = gone(own_clean, s.floater_margin, s.floater_min_views, s.floater_share)
     return ~is_real(own, s) & g
+
+
+# --- colour evidence (T16) -----------------------------------------------------------------------
+
+_XYZ = np.array([[0.4124, 0.3576, 0.1805], [0.2126, 0.7152, 0.0722], [0.0193, 0.1192, 0.9505]])
+_WHITE = _XYZ.sum(axis=1)  # D65 white of linear sRGB (1, 1, 1)
+
+
+def linear_rgb(rgb: np.ndarray) -> np.ndarray:
+    """sRGB (0..1) to linear light. Pure."""
+    c = np.clip(np.asarray(rgb, dtype=np.float64), 0.0, 1.0)
+    return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+
+
+def lab(linear: np.ndarray) -> np.ndarray:
+    """Linear sRGB (N, 3) to CIE Lab (D65). Pure."""
+    t = np.asarray(linear, dtype=np.float64) @ _XYZ.T / _WHITE
+    d = 6 / 29
+    f = np.where(t > d**3, np.cbrt(np.maximum(t, 0)), t / (3 * d * d) + 4 / 29)
+    return np.stack([116 * f[:, 1] - 16, 500 * (f[:, 0] - f[:, 1]), 200 * (f[:, 1] - f[:, 2])], axis=1)
+
+
+def _box_blur(image: np.ndarray, radius: int) -> np.ndarray:
+    """Mean over a (2r+1)^2 window (edges use the pixels inside the image). Pure."""
+    a = np.asarray(image, dtype=np.float64)
+    if radius <= 0:
+        return a
+    squeeze = a.ndim == 2
+    a = a[..., None] if squeeze else a
+    h, w = a.shape[:2]
+    c = np.zeros((h + 1, w + 1, a.shape[2]))
+    c[1:, 1:] = a.cumsum(0).cumsum(1)
+    y0, y1 = np.clip(np.arange(h) - radius, 0, h), np.clip(np.arange(h) + radius + 1, 0, h)
+    x0, x1 = np.clip(np.arange(w) - radius, 0, w), np.clip(np.arange(w) + radius + 1, 0, w)
+    total = c[y1][:, x1] - c[y0][:, x1] - c[y1][:, x0] + c[y0][:, x0]
+    out = total / ((y1 - y0)[:, None, None] * (x1 - x0)[None, :, None])
+    return out[..., 0] if squeeze else out
+
+
+def _straight_colour(rgb: np.ndarray, alpha: np.ndarray, radius: int) -> np.ndarray:
+    """The rendered colour blurred and divided by its blurred coverage: gsplat draws on no
+    background, so its colour is premultiplied by alpha. Pure."""
+    a = _box_blur(np.asarray(alpha, dtype=np.float64), radius)
+    return _box_blur(np.asarray(rgb, dtype=np.float64)[..., :3], radius) / np.maximum(a, 1e-6)[..., None]
+
+
+def colour_distance(a: np.ndarray, b: np.ndarray, luma_weight: float) -> np.ndarray:
+    """Lab distance between sRGB colours `a` and `b` (N, 3) after `a` is matched to `b` by one
+    gain per channel in linear light (median over the N), so an exposure or white-balance change
+    between the videos counts as no change. Lightness is weighted by `luma_weight`. Pure."""
+    la, lb = linear_rgb(a), linear_rgb(b)
+    gain = np.clip(np.median(lb, axis=0) / np.maximum(np.median(la, axis=0), 1e-4), 0.25, 4.0)
+    d = lab(np.clip(la * gain, 0.0, 1.0)) - lab(lb)
+    d[:, 0] *= luma_weight
+    return np.linalg.norm(d, axis=1)
+
+
+def colour_evidence(
+    xyz: np.ndarray, views: list[View], render_a: Render, render_b: Render, s: DiffSettings
+) -> tuple[np.ndarray, np.ndarray]:
+    """(compared, different) view counts per point: views where the point lies within
+    `colour_depth_margin` of both renders' surfaces, and those of them whose colours differ by
+    more than `colour_margin` (colour_distance). Views with fewer than `colour_min_pixels`
+    compared points are skipped (too few for the gain match). Pure apart from the renders."""
+    xyz = np.asarray(xyz, dtype=np.float32)
+    compared = np.zeros(len(xyz), np.uint16)
+    different = np.zeros(len(xyz), np.uint16)
+    if len(xyz) == 0:
+        return compared, different
+    for view in views:
+        w2c, k, w, h = view
+        rgb_a, depth_a, alpha_a = (np.asarray(x) for x in render_a(w2c, k, w, h))
+        rgb_b, depth_b, alpha_b = (np.asarray(x) for x in render_b(w2c, k, w, h))
+        rel_a = depth_relation(xyz, view, depth_a, alpha_a, s.min_alpha)
+        rel_b = depth_relation(xyz, view, depth_b, alpha_b, s.min_alpha)
+        with np.errstate(invalid="ignore"):
+            both = (np.abs(rel_a) <= s.colour_depth_margin) & (np.abs(rel_b) <= s.colour_depth_margin)
+        if both.sum() < s.colour_min_pixels:
+            continue
+        idx, ui, vi, _ = pixels(xyz, view)
+        pick = both[idx]
+        idx, ui, vi = idx[pick], ui[pick], vi[pick]
+        ca = _straight_colour(rgb_a, alpha_a, s.colour_blur)[vi, ui]
+        cb = _straight_colour(rgb_b, alpha_b, s.colour_blur)[vi, ui]
+        compared[idx] += 1
+        different[idx] += colour_distance(ca, cb, s.colour_luma_weight) > s.colour_margin
+    return compared, different
+
+
+def appearance_changed(compared: np.ndarray, different: np.ndarray, s: DiffSettings) -> tuple[np.ndarray, np.ndarray]:
+    """(changed, loosely changed): different in >= min_colour_views views and >= colour_share of
+    those compared; the loose test (two views and half of them) brings a group's edges along. Pure."""
+    c = np.maximum(np.asarray(compared, dtype=np.float64), 1)
+    d = np.asarray(different, dtype=np.float64)
+    strict = (d >= s.min_colour_views) & (d >= s.colour_share * c)
+    loose = (d >= 2) & (d >= 0.5 * c)
+    return strict, loose
 
 
 # --- grouping ----------------------------------------------------------------------------------
@@ -642,6 +758,19 @@ def diff_commits(
     added_stats: dict = {}
     removed, removed_groups = keep_clusters(x_old, lab_old == REMOVED, loose_old, lo, hi, s, removed_stats)
     added, added_groups = keep_clusters(x_new, lab_new == REMOVED, loose_new, lo, hi, s, added_stats)
+    appearance = np.zeros(len(x_new), bool)
+    appearance_groups: list[dict] = []
+    appearance_stats: dict = {}
+    if s.colour_check:  # T16: same shape, different colour, judged from both videos' cameras
+        cand = np.flatnonzero((lab_new == SAME) & ~added & ~float_new)
+        compared, different = colour_evidence(
+            np.asarray(x_new)[cand], views_old + views_new, render_old_clean, render_new_clean, s
+        )
+        strict, loose = (np.zeros(len(x_new), bool) for _ in range(2))
+        strict[cand], loose[cand] = appearance_changed(compared, different, s)
+        appearance, appearance_groups = keep_clusters(x_new, strict, loose, lo, hi, s, appearance_stats)
+        appearance &= ~added
+        log("diff: colour evidence done")
     unfilmed = (lab_old == UNFILMED) & ~removed & ~float_old
     finite_old = np.isfinite(np.asarray(x_old)).all(axis=1)
     finite_new = np.isfinite(np.asarray(x_new)).all(axis=1)
@@ -668,16 +797,23 @@ def diff_commits(
         "alignment_uncertain": bool(
             applied and (float(np.linalg.norm(fit.shift)) > s.max_fine_shift * size or turn > s.max_fine_turn_deg)
         ),
-        "candidates": {"removed": removed_stats, "added": added_stats},
+        "candidates": {"removed": removed_stats, "added": added_stats, "appearance": appearance_stats},
         "seen_again_share": float(judged_old.sum() / max(1, real_old.sum())),
         "same_share": same_share,
         "added": int(added.sum()),
         "removed": int(removed.sum()),
+        "appearance": int(appearance.sum()),
         "unfilmed": int(unfilmed.sum()),
         "floaters_older": int(float_old.sum()),
         "floaters_newer": int(float_new.sum()),
-        "regions": [{"kind": "removed", **g} for g in removed_groups] + [{"kind": "added", **g} for g in added_groups],
-        "region_counts": {"added": len(added_groups), "removed": len(removed_groups)},
+        "regions": [{"kind": "removed", **g} for g in removed_groups]
+        + [{"kind": "added", **g} for g in added_groups]
+        + [{"kind": "appearance", **g} for g in appearance_groups],
+        "region_counts": {
+            "added": len(added_groups),
+            "removed": len(removed_groups),
+            "appearance": len(appearance_groups),
+        },
     }
     newer_shown = subset(newer, show_new)
     older_shown = subset(older, show_old)
@@ -690,12 +826,15 @@ def diff_commits(
 
     degree = newer.sh_degree
     rgb_new = colours(newer)
-    keep_new = show_new & ~added
+    keep_new = show_new & ~added & ~appearance
     tint = s.tint
     parts: list[tuple[GaussianArrays, int]] = [(_at_degree(subset(newer, keep_new), degree), SAME)]
     if added.any():
         g = subset(newer, added)
         parts.append((_tinted(g, (1 - tint) * rgb_new[added] + tint * GREEN, None, degree), ADDED))
+    if appearance.any():
+        g = subset(newer, appearance)
+        parts.append((_tinted(g, (1 - tint) * rgb_new[appearance] + tint * AMBER, None, degree), APPEARANCE))
     rgb_old = colours(older)
     if removed.any():
         g = subset(older, removed)

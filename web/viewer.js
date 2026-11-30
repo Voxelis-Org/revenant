@@ -8,9 +8,10 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { ApiError, apiUrl, getJSON, seg } from "/api.js";
 import { captureStops, captureUp, mountNavigation } from "./demo/3d/navigation.js";
 
-// The tints pipeline/diff.py bakes into diff.ply (GREEN, RED, the unfilmed grey); the legend must match.
+// The tints pipeline/diff.py bakes into diff.ply (GREEN, RED, AMBER, the unfilmed grey); the legend must match.
 const ADDED = "#1aff4d";
 const REMOVED = "#ff1f33";
+const APPEARANCE = "#ffb30d";
 const UNFILMED = "#8c8c8c";
 const STEPS = ["frames", "cameras", "train", "clean", "check"];
 const FALLBACK_CAMERA = { p: [0, 0, -4], look: [0, 0, 0], span: 4 };
@@ -771,6 +772,7 @@ function renderDiffPanel(s, older, newer, r, newerHasSplat) {
         `<div class="rv-legend">
           <div><span class="rv-sw" style="background:${ADDED}"></span><span>added (in ${esc(newer)} only): ${num(regions.added)} regions, ${num(c.added)} splats</span></div>
           <div><span class="rv-sw" style="background:${REMOVED}"></span><span>removed (gone since ${esc(older)}): ${num(regions.removed)} regions, ${num(c.removed)} splats</span></div>
+          ${c.appearance == null ? "" : `<div><span class="rv-sw" style="background:${APPEARANCE}"></span><span>changed appearance (same shape, new colour): ${num(regions.appearance)} regions, ${num(c.appearance)} splats</span></div>`}
           <div><span class="rv-sw" style="background:${UNFILMED}"></span><span>unfilmed (too little coverage to judge): ${num(c.unfilmed)} splats</span></div>
           <div><span class="rv-sw rv-sw-rest"></span><span>everything else: ${esc(newer)} as filmed</span></div>
         </div>
@@ -824,7 +826,7 @@ function renderDiffPanel(s, older, newer, r, newerHasSplat) {
 /** The regions of the diff; a click points the camera at one. */
 function renderRegions(s, regions) {
   if (!Array.isArray(regions) || !regions.length) return;
-  const colour = { added: ADDED, removed: REMOVED };
+  const colour = { added: ADDED, removed: REMOVED, appearance: APPEARANCE };
   const box = document.createElement("section");
   box.className = "rv-sec";
   box.innerHTML = `<h3 class="rv-h">Regions</h3><ol class="rv-regions">${regions

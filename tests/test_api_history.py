@@ -147,6 +147,26 @@ def test_desk_summary_and_stat() -> None:
     assert "\x1b[31m" in coloured and "\x1b[32m" in coloured
 
 
+def test_changed_appearance_regions_are_summarised() -> None:
+    report = {**DESK, "counts": {**DESK["counts"], "appearance": 2100}}
+    report["counts"]["region_counts"] = {"added": 1, "removed": 3, "appearance": 1}
+    report["counts"]["regions"] = [
+        *DESK["counts"]["regions"],
+        {"kind": "appearance", "gaussians": 2100, "centre": [0, 0, 0], "size": [0.5, 0.5, 0.1]},
+    ]
+    s = history.change_summary(report)
+    assert s["counts"]["appearance"] == 2100 and s["counts"]["region_counts"]["appearance"] == 1
+    assert s["headline"].startswith("3 removed regions, 1 added region, 1 region of changed appearance;")
+    assert [g["kind"] for g in s["regions"]][-1] == "appearance"
+    text = history.format_summary(s)
+    assert " region 5  colour  | 2,100 ~" in text
+    assert "2,100 changed appearance(~)" in text
+    # a report from before the colour check reads as before
+    old = history.change_summary(DESK)
+    assert old["counts"]["appearance"] is None and "appearance" not in old["headline"]
+    assert "appearance" not in history.format_summary(old)
+
+
 def test_no_diff_keeps_both_commits_and_lists_no_region() -> None:
     s = history.change_summary({**DESK, "status": "no_diff", "reason": "too few shared points (12)"})
     assert s["regions"] == []
