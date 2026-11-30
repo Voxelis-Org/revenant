@@ -268,7 +268,7 @@ class DiffSettings:
     # Photo check (proposed, 2026-12-01): a removed or added region whose own splat does not look
     # like its own video frames (Lab distance over photo_margin, gain matched per frame) in more
     # than photo_max_mismatch of at least photo_min_views views is haze or a smear, not a change.
-    photo_check: bool = True
+    photo_check: bool = False  # measured 2026-12-01: 0 % mismatch for every region, haze included (a splat matches its own training views)
     photo_margin: float = 20.0
     photo_max_mismatch: float = 0.5
     photo_min_views: int = 3
