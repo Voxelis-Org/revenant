@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import sys
 import types
 from collections.abc import Iterator
@@ -290,3 +291,63 @@ def test_clean_downloads_the_viewing_copy_only_when_its_hash_matches(
     assert not (root / "splat" / "clean.sog").exists()  # a mismatch is dropped, the commit goes on
     assert runner_with({"skipped": "splat-transform not installed"}).run("clean", root, False) == 0
     assert not (root / "splat" / "clean.sog").exists() and (root / "splat" / "clean.ply").is_file()
+
+
+def test_train_records_its_settings_before_the_remote_call(stubs: types.SimpleNamespace) -> None:
+    _client().train(COMMIT, RUN_ID, {"steps": 15000, "sizes": (1, 2)})
+    (call,) = [c for c in stubs.volume.calls if c[0] == "put_file"]
+    assert call[2] == f"{REMOTE}/request.json"
+    assert json.loads(call[1].getvalue()) == {"sizes": [1, 2], "steps": 15000}
+    assert stubs.volume.calls.index(("batch_upload", True)) == 0 and len(stubs.train.calls) == 1
+
+
+def test_finished_training_needs_the_same_settings_and_a_train_report(stubs: types.SimpleNamespace) -> None:
+    settings = {"steps": 15000, "sizes": (1, 2)}
+    client = _client()
+    assert client.finished_training(COMMIT, RUN_ID, settings) is None  # nothing on the volume
+    stubs.volume.files[f"{REMOTE}/request.json"] = [b'{"sizes": [1, 2], ', b'"steps": 15000}']
+    assert client.finished_training(COMMIT, RUN_ID, settings) is None  # the training never finished
+    report = {"sha256": "e" * 64, "gaussians": 10}
+    stubs.volume.files[f"{REMOTE}/train.json"] = [json.dumps(report).encode()]
+    assert client.finished_training(COMMIT, RUN_ID, settings) == TrainCallResult("e" * 64, report, REMOTE)
+    assert client.finished_training(COMMIT, RUN_ID, {**settings, "steps": 30000}) is None
+    stubs.volume.files[f"{REMOTE}/train.json"] = [b'{"sha256": "not a hash"}']
+    assert client.finished_training(COMMIT, RUN_ID, settings) is None
+    assert stubs.train.calls == []
+
+
+def test_a_diff_that_stopped_after_its_placed_training_only_cleans_again(
+    stubs: types.SimpleNamespace, tmp_path: Path
+) -> None:
+    from infra.modal import client
+
+    older, newer, output = tmp_path / "older", tmp_path / COMMIT, tmp_path / "diff-output"
+    atomic_write_json(
+        output / "registration.json",
+        {"ok": True, "placed": 20, "reg_id": "1", "older_run": RUN_ID, "newer_run": RUN_ID},
+    )
+    stubs.module.train_placed = StubFunction({"steps": 15000})
+    stubs.module.clean_placed = StubFunction(None)
+    stubs.module.diff_step = StubFunction({"ok": True, "counts": {}})
+
+    class Stop(Exception):
+        pass
+
+    def stopped(*args: object) -> None:
+        raise Stop
+
+    stubs.module.clean_placed.remote = stopped  # the command dies during the cleanup
+    with pytest.raises(Stop):
+        client.remote_diff(older, RUN_ID, newer, RUN_ID, output)
+    placed = json.loads((output / "placed.json").read_text())
+    assert placed["train"] == {"steps": 15000} and placed["clean"] is None
+
+    stubs.module.clean_placed = StubFunction({"kept": 5})
+    client.remote_diff(older, RUN_ID, newer, RUN_ID, output)
+    assert len(stubs.module.train_placed.calls) == 1  # not trained again
+    assert len(stubs.module.clean_placed.calls) == 1
+    assert json.loads((output / "placed.json").read_text())["clean"] == {"kept": 5}
+
+    client.remote_diff(older, RUN_ID, newer, RUN_ID, output)  # finished: neither runs again
+    assert len(stubs.module.train_placed.calls) == 1 and len(stubs.module.clean_placed.calls) == 1
+    assert len(stubs.module.diff_step.calls) == 2

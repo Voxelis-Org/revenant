@@ -42,13 +42,14 @@ from pipeline.reports import (
 )
 from pipeline.settings import Settings, settings_dict
 from pipeline.spend_gate import ENV_VAR, approved
-from pipeline.tools import Tools, UsageTracker
+from pipeline.tools import Tools, TrainCallResult, UsageTracker
 
 EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_READY = 0, 1, 2, 3
 SCENE_FILES = ("cameras.bin", "images.bin", "points3D.bin")  # Requirement 2.5
 ADVICE_TRAIN = "run the same command again; if it fails twice, film again with steadier motion"
 ADVICE_DOWNLOAD = "run the same command again"
 LOG_FOLDER = "logs"  # ffmpeg and child-process logs, inside the Run_Folder (2.1)
+RESUMABLE_STAGES = ("train", "clean", "check")  # a failed run that got this far may have a finished training
 
 
 @dataclass(frozen=True)
@@ -205,7 +206,9 @@ class _Run:
         self.raw_child_runner = t.child_runner
         self.reused_simulated = False
         self.child_simulated = False
+        self.cameras_reused = False
         previous = read_report(paths) or {}
+        self.previous = previous
         run_ids = [r for r in previous.get("run_ids") or [] if isinstance(r, str)]
         self.report = Report(
             commit_name=req.commit_name,
@@ -235,6 +238,7 @@ class _Run:
     # --- local steps ---
 
     def reuse_cameras(self) -> None:
+        self.cameras_reused = True
         for step, copy_counts in (("frames", _counts_from_frames), ("cameras", _counts_from_cameras)):
             data = read_step_report(self.paths, step) or {}
             self.reused_simulated |= bool(data.get("simulated"))
@@ -269,7 +273,7 @@ class _Run:
             step.counts.update(frames_counts(info, selection))
             self.report.decoded_frames = selection.decoded
             self.report.selected_frames = len(selection.indices)
-        except Exception as exc:
+        except BaseException as exc:  # an interrupt (Ctrl-C, SIGTERM) is a failure too
             error = exc
             raise
         finally:
@@ -293,13 +297,41 @@ class _Run:
         self.report.placed_images = summary.placed
         self.report.kept_images = summary.kept
 
+    def unfinished_run(self) -> str | None:
+        """The run id of the previous command on this commit when it stopped after its training
+        may have finished on Modal: same video and cameras (reused), not completed, and failed (or
+        killed) no earlier than the train step. Whether Modal finished it is asked separately."""
+        prev = self.previous
+        run_id = prev.get("run_id")
+        if self.req.local or not self.cameras_reused or not isinstance(run_id, str) or RUN_ID.fullmatch(run_id) is None:
+            return None
+        if run_id not in self.report.run_ids or prev.get("video_sha256") != self.sha:
+            return None
+        failure = prev.get("failure") if isinstance(prev.get("failure"), dict) else {}
+        train = read_step_report(self.paths, "train") or {}
+        if failure.get("stage") == "train" and (train.get("counts") or {}).get("resumed"):
+            return None  # one resume only: a resumed run that failed its train step trains again
+        if prev.get("status") is None or (prev.get("status") == "failed" and failure.get("stage") in RESUMABLE_STAGES):
+            return run_id
+        return None
+
     def splat_steps(self) -> tuple[str, ...]:
         """Train, then clean and validate the resulting splat."""
         paths = self.paths
         self.stage = "train"
-        run_id = new_run_id(self.report.run_ids, datetime.now(UTC), secrets.token_hex(3))
+        modal, finished, resumed = None, None, ()
+        candidate = self.unfinished_run()
+        if candidate is not None:
+            modal = self.tracker.wrap(self.modal_factory())
+            ask = getattr(modal, "finished_training", None)
+            finished = ask(self.req.commit_name, candidate, settings_dict(self.settings.train)) if ask else None
+        if finished is not None:
+            run_id = candidate
+            resumed = (f"resumed run {run_id}: its training had already finished on Modal",)
+        else:
+            run_id = new_run_id(self.report.run_ids, datetime.now(UTC), secrets.token_hex(3))
+            self.report.run_ids = [*self.report.run_ids, run_id]
         self.report.run_id = run_id
-        self.report.run_ids = [*self.report.run_ids, run_id]
         self.write_report()  # the run id is recorded before the upload (10.6)
         # Stale results of an earlier run go first, so a failed train leaves no trained.ply (11.8).
         stale_files = (
@@ -311,7 +343,7 @@ class _Run:
         for stale in stale_files:
             inside(paths.root, stale).unlink(missing_ok=True)
 
-        self.train_step(run_id)
+        self.train_step(run_id, modal=modal, finished=finished)
         clean = self.child_step("clean")
         self.report.trained_gaussians = clean.get("input")
         self.report.cleaned_gaussians = clean.get("kept")
@@ -327,12 +359,15 @@ class _Run:
             sh_degree=int(check["sh_degree"]),
         )
         return (
+            *resumed,
             f"clean splat: {paths.clean.absolute()}",
             f"gaussians: {int(check['gaussians'])}",
             f"report: {paths.report.absolute()}",
         )
 
-    def train_step(self, run_id: str) -> None:
+    def train_step(self, run_id: str, modal: object | None = None, finished: TrainCallResult | None = None) -> None:
+        """Train on Modal (or locally), or with `finished`, take the result of a training of this
+        run that already finished on Modal, and download the splat either way."""
         paths, commit = self.paths, self.req.commit_name
         start = self.clock()
         self.report.steps["train"] = StepRecord(ran=True)
@@ -351,20 +386,31 @@ class _Run:
                     step.versions = dict(trainer.get("versions", {}))
                     step.counts = {**trainer, "run_id": run_id, "sha256": digest}
                     return
-                modal = self.tracker.wrap(self.modal_factory())
+                if modal is None:
+                    modal = self.tracker.wrap(self.modal_factory())
                 # A Modal tool that can run clean and check remotely does so (AGENTS.md rule 3).
                 remote_runner = getattr(modal, "remote_child_runner", None)
                 if remote_runner is not None:
                     runner = remote_runner(commit, run_id)
                     self.child_runner, self.raw_child_runner = self.tracker.wrap(runner), runner
-                modal.upload_scene(paths.scene, commit, run_id)
-                result = modal.train(commit, run_id, settings_dict(self.settings.train))
+                if finished is not None:
+                    result = finished
+                    step.counts["resumed"] = True
+                else:
+                    modal.upload_scene(paths.scene, commit, run_id)
+                    result = modal.train(commit, run_id, settings_dict(self.settings.train))
             except Exception as exc:
                 raise _train_failed(run_id, exc) from exc
             trainer = dict(result.report) if isinstance(result.report, Mapping) else {}
             versions = trainer.get("versions")
             step.versions = dict(versions) if isinstance(versions, Mapping) else {}
-            step.counts = {**trainer, "run_id": run_id, "sha256": result.sha256, "downloaded_sha256": None}
+            step.counts = {
+                **trainer,
+                "run_id": run_id,
+                "sha256": result.sha256,
+                "downloaded_sha256": None,
+                "resumed": finished is not None,
+            }
             digest = hashlib.sha256()
             try:
                 with atomic_open(paths.trained) as f:
@@ -377,7 +423,7 @@ class _Run:
                 raise StageError("train", f"the download of run {run_id} did not match", ADVICE_DOWNLOAD) from None
             except Exception as exc:
                 raise _train_failed(run_id, exc) from exc
-        except Exception as exc:
+        except BaseException as exc:  # an interrupt (Ctrl-C, SIGTERM) is a failure too
             error = exc
             raise
         finally:
@@ -496,6 +542,12 @@ def run_commit(
         lines = run.splat_steps()
         run.finish("completed")
         return RunOutcome(EXIT_OK, (*lines, *advice), ())
+    except KeyboardInterrupt:
+        # Recorded so the next run of the same command knows where this one stopped; the CLI
+        # turns the interrupt into its exit code after the Modal apps have been stopped.
+        run.report.failure = {"stage": run.stage, "description": "interrupted"}
+        run.finish("failed")
+        raise
     except Exception as exc:
         run.report.failure = _failure_record(run.stage, exc)
         run.finish("failed")

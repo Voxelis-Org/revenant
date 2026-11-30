@@ -14,6 +14,8 @@ The errors of Modal calls (including FunctionTimeoutError at 3600 s) propagate u
 
 from __future__ import annotations
 
+import io
+import json
 import re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
@@ -23,6 +25,8 @@ from pipeline.paths import cameras_job_id, run_paths, volume_run_dir
 from pipeline.reports import SHA256_HEX, read_report
 from pipeline.splat_view import view_name
 from pipeline.tools import TrainCallResult
+
+REQUEST_FILE = "request.json"  # the train settings a run was started with (see finished_training)
 
 
 class ModalClient:
@@ -46,10 +50,16 @@ class ModalClient:
             batch.put_directory(str(sparse), str(remote / "sparse" / "0"))
 
     def train(self, commit_name: str, run_id: str, settings: dict) -> TrainCallResult:
-        """One `train.remote` call inside an ephemeral run of the app (images build on first use)."""
+        """One `train.remote` call inside an ephemeral run of the app (images build on first use).
+
+        The settings go to `request.json` next to the scene first, so `finished_training` can
+        later tell whether a training on the volume is the one this command asks for."""
         expected = str(volume_run_dir(commit_name, run_id))
         import modal
 
+        request = json.dumps(_plain(settings), sort_keys=True).encode()
+        with self._app.runs_volume.batch_upload(force=True) as batch:
+            batch.put_file(io.BytesIO(request), f"{expected}/{REQUEST_FILE}")
         geometry = _prepare_geometry(commit_name, run_id, settings.get("prior_mode", "none"))
         with modal.enable_output(), self._app.app.run():
             extra = {"prior_info": geometry} if geometry else {}
@@ -60,6 +70,21 @@ class ModalClient:
             raise RuntimeError(f"the Trainer wrote to {out['volume_path']!r}, expected {expected!r}")
         return TrainCallResult(sha256=str(out["sha256"]), report=dict(out["report"]), volume_path=expected)
 
+    def finished_training(self, commit_name: str, run_id: str, settings: dict) -> TrainCallResult | None:
+        """The result of a training of this run that already finished on the volume with these
+        settings, or None. A local command that died after Modal finished (a closed laptop, a
+        killed batch, a failed download) can then go on without paying for the training again."""
+        remote = volume_run_dir(commit_name, run_id)
+        try:
+            request = json.loads(_read_all(self._app.runs_volume, remote / REQUEST_FILE))
+            report = json.loads(_read_all(self._app.runs_volume, remote / "train.json"))
+        except Exception:  # missing files (older runs, an unfinished training) mean "train again"
+            return None
+        sha = report.get("sha256") if isinstance(report, dict) else None
+        if request != _plain(settings) or not isinstance(sha, str) or SHA256_HEX.fullmatch(sha) is None:
+            return None
+        return TrainCallResult(sha256=sha, report=report, volume_path=str(remote))
+
     def download_splat(self, commit_name: str, run_id: str, out: BinaryIO) -> None:
         """Stream `runs/<commit>/<run_id>/splat/trained.ply` into `out`, chunk by chunk."""
         remote = volume_run_dir(commit_name, run_id) / "splat" / "trained.ply"
@@ -69,6 +94,15 @@ class ModalClient:
     def remote_child_runner(self, commit_name: str, run_id: str) -> ModalChildRunner:
         """A ChildRunner that runs clean and check on Modal next to the trained splat."""
         return ModalChildRunner(self._app, commit_name, run_id)
+
+
+def _plain(value: object) -> object:
+    """JSON types only (tuples become lists), so settings compare equal after a round trip."""
+    return json.loads(json.dumps(value, sort_keys=True))
+
+
+def _read_all(volume: object, remote: PurePosixPath) -> bytes:
+    return b"".join(volume.read_file(str(remote)))
 
 
 def _prepare_geometry(commit: str, run_id: str, mode: str, *, placed: bool = False) -> dict | None:
@@ -274,8 +308,8 @@ def remote_diff(
     """On Modal: register the newer commit into the older one's frame (joint solve), train the
     newer commit again on the joint poses in that frame (place.py), clean it, and diff. Writes
     registration.json, placed.json, diff.json, and when made diff.ply, newer_aligned.ply and
-    older_shown.ply into `out_dir`."""
-    import json
+    older_shown.ply into `out_dir`. placed.json is written as soon as the placed training ends,
+    so a command that dies during the cleanup or the diff does not pay for that training again."""
     import secrets
 
     import modal
@@ -328,12 +362,16 @@ def remote_diff(
             result = {"ok": False, "reason": registration.get("reason"), "counts": {}}
         else:
             cached = placed_prev.get("settings")
-            reuse_placed = (
+            same_placed = (
                 placed_prev.get("reg_id") == registration["reg_id"]
                 and isinstance(cached, dict)
                 and {**defaults, **cached} == settings
             )
-            geometry = None if reuse_placed else _prepare_geometry(newer, job, settings["prior_mode"], placed=True)
+            trained = placed_prev.get("train") if same_placed else None
+            reuse_placed = trained is not None and placed_prev.get("clean") is not None
+            geometry = (
+                None if trained is not None else _prepare_geometry(newer, job, settings["prior_mode"], placed=True)
+            )
             if geometry and geometry["used"] != settings["prior_mode"]:
                 geometry_matched = False
                 placed_file.unlink(missing_ok=True)
@@ -346,10 +384,12 @@ def remote_diff(
                 }
             else:
                 if not reuse_placed:
-                    extra = {"prior_info": geometry} if geometry else {}
-                    train = modal_app.train_placed.remote(newer, job, settings, **extra)
-                    clean = modal_app.clean_placed.remote(newer, job)
-                    placed = {"reg_id": registration["reg_id"], "settings": settings, "train": train, "clean": clean}
+                    placed = {"reg_id": registration["reg_id"], "settings": settings, "train": trained, "clean": None}
+                    if trained is None:
+                        extra = {"prior_info": geometry} if geometry else {}
+                        placed["train"] = modal_app.train_placed.remote(newer, job, settings, **extra)
+                        atomic_write_json(placed_file, json.loads(json.dumps(placed, default=str)))
+                    placed["clean"] = modal_app.clean_placed.remote(newer, job)
                     atomic_write_json(placed_file, json.loads(json.dumps(placed, default=str)))
                 result = modal_app.diff_step.remote(older, older_run, newer, job)
                 if result.get("ok"):  # SOG copies for the web viewer (T19), on the CPU clean image

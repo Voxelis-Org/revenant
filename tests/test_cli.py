@@ -318,3 +318,53 @@ def test_real_tools_imports_neither_infra_nor_modal_until_the_factory_is_called(
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=60)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "ok"
+
+
+# --- SIGTERM and SIGHUP stop Modal apps like Ctrl-C (docs/tasks.md, Risks: Modal capacity) ----
+
+
+@pytest.mark.skipif(not hasattr(cli.signal, "SIGHUP"), reason="POSIX signals")
+@pytest.mark.parametrize("name", ["SIGTERM", "SIGHUP"])
+def test_a_termination_signal_unwinds_like_ctrl_c(name: str) -> None:
+    sig = getattr(cli.signal, name)
+    before = cli.signal.getsignal(sig)
+    unwound = []
+
+    class FakeAppRun:  # stands for `modal_app.app.run()`, which stops the app on exit
+        def __enter__(self) -> None:
+            return None
+
+        def __exit__(self, *exc: object) -> None:
+            unwound.append(exc[0])
+
+    with pytest.raises(KeyboardInterrupt), cli._terminate_as_interrupt(True), FakeAppRun():
+        os.kill(os.getpid(), sig)
+    assert unwound == [KeyboardInterrupt]
+    assert cli.signal.getsignal(sig) == before
+
+
+def test_other_commands_keep_the_default_signal_handlers() -> None:
+    before = cli.signal.getsignal(cli.signal.SIGTERM)
+    with cli._terminate_as_interrupt(False):
+        assert cli.signal.getsignal(cli.signal.SIGTERM) == before
+
+
+@pytest.mark.parametrize("argv", [["commit", "clip.mov", "--name", "desk"], ["diff", "a", "b"]])
+def test_an_interrupted_paid_command_exits_130_with_advice(
+    argv: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def interrupted(args: object) -> int:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "_dispatch", interrupted)
+    assert cli.main(argv) == cli.EXIT_INTERRUPTED == 130
+    assert "run the same command again" in capsys.readouterr().err
+
+
+def test_an_interrupt_of_a_read_only_command_is_not_swallowed(monkeypatch: pytest.MonkeyPatch) -> None:
+    def interrupted(args: object) -> int:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "_dispatch", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        cli.main(["log"])

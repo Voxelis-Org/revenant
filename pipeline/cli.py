@@ -5,10 +5,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import signal
 import sys
+import threading
 import time
-from collections.abc import Sequence
-from contextlib import nullcontext
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from pipeline.errors import ToolFailure, UsageError
@@ -23,6 +25,8 @@ from pipeline.tools import ColmapCli, FfmpegDecoder, FfprobeTool, ModalTool, Sub
 
 EXIT_USAGE = 2
 EXIT_READY = 3
+EXIT_INTERRUPTED = 130  # 128 + SIGINT, as a shell reports Ctrl-C
+INTERRUPTED = "interrupted: any Modal app this command started was stopped; run the same command again to go on"
 REMOTE_CAMERAS = True  # tests turn this off and use fakes locally
 
 
@@ -139,11 +143,45 @@ def main(argv: Sequence[str] | None = None) -> int:
     except SystemExit as exc:  # usage line already printed to stderr (1.8)
         return exc.code if isinstance(exc.code, int) else EXIT_USAGE
 
+    paid = args.command in ("commit", "diff")
     try:
-        return _dispatch(args)
+        with _terminate_as_interrupt(paid):
+            return _dispatch(args)
     except (UsageError, OSError, ToolFailure) as exc:
         print(str(exc), file=sys.stderr)
         return EXIT_USAGE
+    except KeyboardInterrupt:
+        if not paid:
+            raise
+        print(INTERRUPTED, file=sys.stderr)
+        return EXIT_INTERRUPTED
+
+
+@contextmanager
+def _terminate_as_interrupt(active: bool) -> Iterator[None]:
+    """While a commit or diff runs, SIGTERM and SIGHUP raise KeyboardInterrupt, as Ctrl-C does.
+
+    Python's default for those signals ends the process at once, so the `app.run()` blocks in
+    infra/modal/client.py never exit and their ephemeral Modal apps (a training on an H100) keep
+    running with nobody waiting for them; four did on 2026-12-01 after a batch was stopped. As an
+    interrupt the blocks unwind and Modal stops the apps. Later TERM/HUP signals are ignored so
+    that cleanup can finish; SIGKILL still ends the process."""
+    signals = [s for s in (getattr(signal, "SIGTERM", None), getattr(signal, "SIGHUP", None)) if s is not None]
+    if not active or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def interrupt(signum: int, frame: object) -> None:
+        for s in signals:
+            signal.signal(s, signal.SIG_IGN)
+        raise KeyboardInterrupt
+
+    previous = {s: signal.signal(s, interrupt) for s in signals}
+    try:
+        yield
+    finally:
+        for s, handler in previous.items():
+            signal.signal(s, handler)
 
 
 def _dispatch(args: argparse.Namespace) -> int:

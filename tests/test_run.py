@@ -829,3 +829,115 @@ def test_short_clip_warning() -> None:
 
     assert short_clip_warning(9.0, 15.0).startswith("The clip is 9 s long; under 15 s")
     assert short_clip_warning(15.0, 15.0) is None and short_clip_warning(None, 15.0) is None
+
+
+# --- resuming a training that finished on Modal (docs/tasks.md, Risks: Modal capacity) --------
+
+
+class ResumableModal(FakeModal):
+    """A FakeModal that remembers finished trainings, like `ModalClient.finished_training` reads
+    request.json and train.json from the volume. `interrupt_after_train` raises KeyboardInterrupt
+    once the training has finished, as when the local command is stopped during the download."""
+
+    def __init__(self, **kwargs: object) -> None:
+        super().__init__(**kwargs)  # type: ignore[arg-type]
+        self.finished: dict[tuple[str, str], tuple[dict, object]] = {}
+        self.interrupt_after_train = False
+
+    def train(self, commit_name: str, run_id: str, settings: dict):  # type: ignore[no-untyped-def]
+        result = super().train(commit_name, run_id, settings)
+        self.finished[(commit_name, run_id)] = (dict(settings), result)
+        if self.interrupt_after_train:
+            self.interrupt_after_train = False
+            raise KeyboardInterrupt
+        return result
+
+    def finished_training(self, commit_name: str, run_id: str, settings: dict):  # type: ignore[no-untyped-def]
+        self.calls.append(("finished_training", (commit_name, run_id)))
+        saved = self.finished.get((commit_name, run_id))
+        return saved[1] if saved and saved[0] == settings else None
+
+
+def test_a_finished_training_is_resumed_after_a_failed_download(tmp_path: Path) -> None:
+    video, outputs = make_video(tmp_path / "in"), tmp_path / "outputs"
+    paths = run_paths(outputs, COMMIT)
+    modal = ResumableModal(fail="download_splat")
+    tools, _ = full_tools(modal)
+    assert commit(video, outputs, tools, env=APPROVED).exit_code == 1
+    first = read_json(paths.report)["run_id"]
+
+    modal.fail, modal.calls = None, []
+    out = commit(video, outputs, tools, env=APPROVED)
+    assert out.exit_code == 0
+    assert out.stdout[0] == f"resumed run {first}: its training had already finished on Modal"
+    assert modal.methods == ["finished_training", "download_splat"]  # no upload, no second training
+    report = read_json(paths.report)
+    assert report["run_id"] == first and report["run_ids"] == [first]
+    assert report["status"] == "completed"
+    train = read_json(paths.step_report("train"))
+    assert train["status"] == "success" and train["counts"]["resumed"] is True
+    assert train["counts"]["downloaded_sha256"] == sha256_file(paths.trained)
+
+
+def test_an_interrupt_is_recorded_and_the_next_run_resumes(tmp_path: Path) -> None:
+    video, outputs = make_video(tmp_path / "in"), tmp_path / "outputs"
+    paths = run_paths(outputs, COMMIT)
+    modal = ResumableModal()
+    modal.interrupt_after_train = True
+    tools, _ = full_tools(modal)
+    with pytest.raises(KeyboardInterrupt):
+        commit(video, outputs, tools, env=APPROVED)
+    report = read_json(paths.report)
+    assert report["status"] == "failed"
+    assert report["failure"] == {"stage": "train", "description": "interrupted"}
+    assert read_json(paths.step_report("train"))["status"] == "failed"  # not "success"
+
+    modal.calls = []
+    assert commit(video, outputs, tools, env=APPROVED).exit_code == 0
+    assert "train" not in modal.methods
+    assert read_json(paths.report)["run_ids"] == [report["run_id"]]
+
+
+def test_other_settings_or_a_completed_commit_train_again(tmp_path: Path) -> None:
+    video, outputs = make_video(tmp_path / "in"), tmp_path / "outputs"
+    paths = run_paths(outputs, COMMIT)
+    modal = ResumableModal(fail="download_splat")
+    tools, _ = full_tools(modal)
+    assert commit(video, outputs, tools, env=APPROVED).exit_code == 1
+    first = read_json(paths.report)["run_id"]
+
+    modal.fail = None
+    other = Settings(train=dataclasses.replace(Settings().train, steps=Settings().train.steps + 1))
+    assert commit(video, outputs, tools, env=APPROVED, settings=other).exit_code == 0
+    second = read_json(paths.report)["run_id"]
+    assert second != first and modal.methods.count("train") == 2
+
+    assert commit(video, outputs, tools, env=APPROVED, settings=other).exit_code == 0  # completed: train again
+    assert modal.methods.count("train") == 3
+    assert read_json(paths.report)["run_ids"] == [first, second, read_json(paths.report)["run_id"]]
+
+
+def test_a_resumed_run_that_fails_its_train_step_trains_again(tmp_path: Path) -> None:
+    video, outputs = make_video(tmp_path / "in"), tmp_path / "outputs"
+    paths = run_paths(outputs, COMMIT)
+    modal = ResumableModal(fail="download_splat")
+    tools, _ = full_tools(modal)
+    assert commit(video, outputs, tools, env=APPROVED).exit_code == 1  # trains, download fails
+    assert commit(video, outputs, tools, env=APPROVED).exit_code == 1  # resumes, download fails again
+    assert modal.methods.count("train") == 1
+    modal.fail = None
+    assert commit(video, outputs, tools, env=APPROVED).exit_code == 0  # no second resume
+    assert modal.methods.count("train") == 2
+    assert len(read_json(paths.report)["run_ids"]) == 2
+
+
+def test_a_local_run_or_a_run_without_finished_training_is_not_resumed(tmp_path: Path) -> None:
+    video, outputs = make_video(tmp_path / "in"), tmp_path / "outputs"
+    paths = run_paths(outputs, COMMIT)
+    modal = ResumableModal(fail="train")
+    tools, _ = full_tools(modal)
+    assert commit(video, outputs, tools, env=APPROVED).exit_code == 1
+    modal.fail = None
+    assert commit(video, outputs, tools, env=APPROVED).exit_code == 0
+    assert modal.methods.count("finished_training") == 1 and modal.methods.count("train") == 2
+    assert len(read_json(paths.report)["run_ids"]) == 2
