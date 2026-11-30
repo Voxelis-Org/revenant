@@ -152,12 +152,31 @@ def _failure_record(stage: str, error: BaseException) -> dict:
     return {"stage": stage, "description": f"{type(error).__name__}: {error}"}
 
 
+ADVICE_SHORT_CLIP = (
+    "The clip is {seconds:.0f} s long; under {floor:.0f} s rarely gives the views a sharp splat needs. "
+    "Film a slow 30-60 s pass that circles back over the same area."
+)
+
+
+def _join_warnings(*warnings: object) -> str | None:
+    text = " ".join(w for w in warnings if isinstance(w, str) and w)
+    return text or None
+
+
+def short_clip_warning(duration_s: float | None, floor_s: float) -> str | None:
+    """Capture advice for a clip shorter than `floor_s` seconds (T20), else None. Pure."""
+    if duration_s is None or not duration_s < floor_s:
+        return None
+    return ADVICE_SHORT_CLIP.format(seconds=duration_s, floor=floor_s)
+
+
 def _counts_from_frames(report: Report, counts: dict | None) -> None:
     counts = counts or {}
     probe = counts.get("probe") or {}
     report.duration_s = probe.get("duration_s")
     report.decoded_frames = counts.get("decoded")
     report.selected_frames = counts.get("selected")
+    report.capture_warning = _join_warnings(counts.get("capture_warning"))
 
 
 def _counts_from_cameras(report: Report, counts: dict | None) -> None:
@@ -165,8 +184,8 @@ def _counts_from_cameras(report: Report, counts: dict | None) -> None:
     report.placed_images = counts.get("placed")
     solve = counts.get("solve_check") or {}
     report.kept_images = solve.get("kept")
-    warning = counts.get("capture_warning")
-    report.capture_warning = warning if isinstance(warning, str) and warning else None
+    # after the frames step's advice (a short clip), so both are kept
+    report.capture_warning = _join_warnings(report.capture_warning, counts.get("capture_warning"))
 
 
 class _Run:
@@ -241,6 +260,9 @@ class _Run:
             info: VideoInfo = probe_video(self.req.video, self.ffprobe, s.probe)
             step.counts["probe"] = probe_counts(info)  # recorded before any frame is decoded (3.1)
             self.report.duration_s = info.duration_s
+            if warning := short_clip_warning(info.duration_s, s.probe.short_clip_s):
+                step.counts["capture_warning"] = warning
+                self.report.capture_warning = warning
             step.versions = {"ffprobe": _version(self.ffprobe.version), "ffmpeg": _version(self.decoder.version)}
             self.stage = "frames"
             selection = select_and_save(self.req.video, info, self.paths, self.decoder, s.frames)

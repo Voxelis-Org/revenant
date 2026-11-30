@@ -47,7 +47,8 @@ and the CLI says so; use a new `--name` to select frames again.
 
 - The CLI uses a cap of 150 selected frames (the preset's), at most 15 selection windows per
   second (was 4: a 9 s clip gave 37 frames, now about 135; clips over 10 s still reach the cap),
-  a saved long edge of 1600 px, and clips up to 60 s.
+  a saved long edge of 1600 px, and clips up to 60 s. Clips under 15 s get capture advice in the
+  report and the CLI (T20, proposed: the 5-12 s SceneDiff clips gave blurry, one-sided splats).
 - Score each upright greyscale frame at 320 px using Laplacian variance. Pick the sharpest
   frame in each window, with ties going to the earlier frame. The second decode saves the picks.
 - Match on histogram-equalised grey copies; train on the original colours.

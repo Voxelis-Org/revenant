@@ -169,7 +169,8 @@ def test_reused_cameras_and_until_cameras_make_no_modal_call(tmp_path: Path) -> 
     assert first.exit_code == 0
     assert str(paths.scene.absolute()) in "\n".join(first.stdout)
     assert json.loads(paths.report.read_text())["status"] == "cameras_done"
-    assert ADVICE_UPWARD in first.stdout
+    assert ADVICE_UPWARD in " ".join(first.stdout)
+    assert "The clip is 10 s long" in " ".join(first.stdout)  # the fake clip is 10 s (T20)
     assert factory.calls == 0
     before = snapshot(paths)
     assert "reports/cameras.json" in before and any(k.startswith("scene/images/") for k in before)
@@ -183,8 +184,10 @@ def test_reused_cameras_and_until_cameras_make_no_modal_call(tmp_path: Path) -> 
     assert remote_reports(paths) == []
     report = json.loads(paths.report.read_text())
     assert report["status"] == "ready_to_train"
-    assert report["capture_warning"] == ADVICE_UPWARD
-    assert ADVICE_UPWARD in out.stdout
+    assert report["capture_warning"].startswith("The clip is 10 s long") and report["capture_warning"].endswith(
+        ADVICE_UPWARD
+    )
+    assert ADVICE_UPWARD in " ".join(out.stdout)  # reused frames and cameras keep both warnings
     assert report["steps"]["frames"] == {"ran": False, "reused": True, "seconds": None}
     assert report["steps"]["cameras"] == {"ran": False, "reused": True, "seconds": None}
     assert report["selected_frames"] == 60 and report["kept_images"] == 60  # 10 s at 15 windows a second, 60 decoded
@@ -829,3 +832,10 @@ def test_a_crashed_child_gets_a_failed_step_report(tmp_path: Path, code: int, ho
     assert clean["error"]["description"] == f"the clean child process {how}"
     assert read_json(paths.report)["failure"]["stage"] == "clean"
     assert not paths.step_report("check").exists()
+
+
+def test_short_clip_warning() -> None:
+    from pipeline.run import short_clip_warning
+
+    assert short_clip_warning(9.0, 15.0).startswith("The clip is 9 s long; under 15 s")
+    assert short_clip_warning(15.0, 15.0) is None and short_clip_warning(None, 15.0) is None

@@ -22,6 +22,9 @@ DEFAULT_PRIOR_MODE = "depth"
 class ProbeSettings:
     max_duration_s: float = 60.0  # reported by earlier work
     tool_timeout_s: float = 1200.0  # reported by earlier work
+    # proposed (T20): shorter clips get capture advice (not a failure). The SceneDiff clips of 5-12 s
+    # gave blurry, one-sided splats (2026-12-01); the clips that solved well ran 50-60 s.
+    short_clip_s: float = 15.0
 
 
 @dataclass(frozen=True)
