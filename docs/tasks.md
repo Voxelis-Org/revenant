@@ -114,7 +114,10 @@ setting that hurts can be dropped:
 - [x] **T9 Dense starting points.** Backproject the calibrated depth into up to 500k starting
       Gaussians (Voxelis `train/backproject.py`, share 1/3). Biggest effect when the SfM cloud is under
       10k points.
-- [ ] **T10 Normal and depth-normal loss** (0.05, every 4 steps, from step 3000), plus fused SSIM.
+- [x] **T10 Normal and depth-normal loss** (0.05, every 4 steps, from step 3000), plus fused SSIM.
+      *(Built 2026-12-01, off by default until a GPU run: torch helpers checked on CPU torch, the
+      second gsplat pass not run. fused-ssim is an opt-in that falls back until the training image
+      installs it, rahul-goel/fused-ssim at omnisplat's FUSED_SSIM_REF 1272e21.)*
 - [x] **T11 Presets.** `default` = 15k steps, 2M cap. `quality` = 30k steps, 3M cap (Voxelis
       values). Expose the preset as `revenant commit --preset`. *(Built 2026-12-01 as fast / default /
       quality = frames 120/150/200, steps 7k/15k/30k, MCMC cap 1M/1M/2M; `--train-option` wins.)*

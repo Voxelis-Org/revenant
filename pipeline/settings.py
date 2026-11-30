@@ -110,6 +110,21 @@ class TrainSettings:
     # Every n-th image is kept out of training and scored at the end (PSNR raw and after a colour
     # fit, SSIM); 0 = off. For comparing settings only: a held-out image does not train the splat.
     holdout_every: int = 0
+    # Normal losses on frames with depth priors (T10; Voxelis-Kiroween config.toml [train] values,
+    # omnisplat gsplat_trainer.py code). Built 2026-12-01 and never run on a GPU, so off by
+    # default: turn them on for the T10 A/B with --train-option normal_lambda=0.05 and
+    # depth_normal_lambda=0.05, and make those the defaults once a run shows they help.
+    # normal_lambda: the splats' rendered normals (each splat's shortest axis) against the prior's
+    # normals, from normal_start_step on every normal_every steps (a second render pass).
+    normal_lambda: float = 0.0
+    normal_start_step: int = 3000
+    normal_every: int = 4
+    # depth_normal_lambda: the normals of the rendered depth against the prior's normals, from
+    # 7/30 of the run on (Voxelis depth_normal_start_fraction), on every step with a prior.
+    depth_normal_lambda: float = 0.0
+    # fused-ssim's CUDA SSIM in the training loss (Voxelis, omnisplat). The training image does not
+    # install fused-ssim yet: until it does, a run that asks for it logs that and uses the conv2d SSIM.
+    fused_ssim: bool = False
 
 
 @dataclass(frozen=True)
@@ -311,6 +326,12 @@ def parse_train_options(pairs: list[str] | tuple[str, ...]) -> dict:
         if key in out:
             raise ValueError(f"train option {key!r} is given twice")
         default = getattr(TrainSettings, key)
+        if isinstance(default, bool):  # bool("false") is True: spell the values out
+            word = text.strip().lower()
+            if word not in ("true", "false", "1", "0"):
+                raise ValueError(f"train option {key}: {text!r} is not true or false")
+            out[key] = word in ("true", "1")
+            continue
         try:
             out[key] = type(default)(text.strip())
         except ValueError as exc:

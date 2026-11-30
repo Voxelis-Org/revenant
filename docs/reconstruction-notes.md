@@ -102,6 +102,15 @@ densification thresholds.
 - `holdout_every N` (`--train-option holdout_every=8`) keeps every N-th image out of training
   and scores it at the end: PSNR raw and after a colour fit, and SSIM, in `train.json`. Off by
   default, since a held-out image does not train the splat.
+- Normal losses on frames with depth priors (T10; Voxelis-Kiroween values, omnisplat code), built
+  2026-12-01 and **off by default** because they have never run on a GPU: the splats' rendered
+  normals (each splat's shortest axis, a second render pass) against the prior normals,
+  `normal_lambda` 0.05 from step 3000 every 4 steps; and the rendered depth's normals against the
+  prior normals, `depth_normal_lambda` 0.05 from 7/30 of the run. Prior normals are turned to face
+  the camera before comparing. Turn them on with `--train-option normal_lambda=0.05
+  --train-option depth_normal_lambda=0.05`; the train report's `normals` records the steps used.
+  `fused_ssim=true` asks for fused-ssim's CUDA SSIM, which the training image does not install
+  yet (the run logs that and keeps the conv2d SSIM; `ssim` in the train report).
 - The alternate `DefaultStrategy` path applies its own opacity resets due to an upstream
   gsplat 1.5.3 bug. The options are in `TrainSettings`.
 - The trainer writes its result when the step count or its time budget is reached. The
