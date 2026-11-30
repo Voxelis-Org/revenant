@@ -109,29 +109,36 @@ setting that hurts can be dropped:
 
 - [x] **T6 Per-image exposure** (`exposure_lr` 0.001), from omnisplat `gsplat_trainer.py`.
 - [x] **T7 erank regularizer** (0.01, starting at about 23% of the run), from omnisplat / Voxelis.
-- [ ] **T8 Depth priors on by default** (`--priors depth` becomes the default; `--priors none`
+- [x] **T8 Depth priors on by default** (`--priors depth` becomes the default; `--priors none`
       remains). The MoGe-2 code already exists (`infra/modal/geometry.py`); it was only opt-in.
 - [x] **T9 Dense starting points.** Backproject the calibrated depth into up to 500k starting
       Gaussians (Voxelis `train/backproject.py`, share 1/3). Biggest effect when the SfM cloud is under
       10k points.
-- [ ] **T10 Normal and depth-normal loss** (0.05, every 4 steps, from step 3000), plus fused SSIM.
-- [ ] **T11 Presets.** `default` = 15k steps, 2M cap. `quality` = 30k steps, 3M cap (Voxelis
-      values). Expose the preset as `revenant commit --preset`.
+- [x] **T10 Normal and depth-normal loss** (0.05, every 4 steps, from step 3000), plus fused SSIM.
+      *(Built 2026-12-01, off by default until a GPU run: torch helpers checked on CPU torch, the
+      second gsplat pass not run. fused-ssim is an opt-in that falls back until the training image
+      installs it, rahul-goel/fused-ssim at omnisplat's FUSED_SSIM_REF 1272e21.)*
+- [x] **T11 Presets.** `default` = 15k steps, 2M cap. `quality` = 30k steps, 3M cap (Voxelis
+      values). Expose the preset as `revenant commit --preset`. *(Built 2026-12-01 as fast / default /
+      quality = frames 120/150/200, steps 7k/15k/30k, MCMC cap 1M/1M/2M; `--train-option` wins.)*
 - [ ] **T12 Acceptance.** Bedroom A before: held-out PSNR at least 2 dB over baseline, no colour
       blotches on walls, and an owner side-by-side check in SuperSplat against omnisplat's splat of
       the same clip (run it once through omnisplat for the reference). *(about 6 H100 runs in total)*
 
 ### Day 3 — diff that finds real changes
 
-- [ ] **T13 Matched geometry on both sides.** Both commits of a diff must use the same prior mode
+- [x] **T13 Matched geometry on both sides.** Both commits of a diff must use the same prior mode
       (already supported; make it the default with T8). Retrain the bedroom and lounge pairs.
+      *(Code done with T8: the placed newer commit trains with the mode the older one used. The
+      retrain is still a paid run.)*
 - [x] **T14 Tighter box.** Build the diff box from the cleaned splats' 2-98% extent of
       *multi-view* Gaussians, not from SfM points plus padding. This makes the 400-cell grid about 5×
       finer.
-- [ ] **T15 Cluster size relative to the scene.** Replace the fixed `min_cluster` 1000 with a
+- [x] **T15 Cluster size relative to the scene.** Replace the fixed `min_cluster` 1000 with a
       physical minimum size (for example ≥ 0.5% of the box diagonal and ≥ 150 Gaussians), so a
-      backpack or a bag counts and a sliver does not.
-- [ ] **T16 Colour evidence.** For Gaussians the depth test calls "same", also compare the newer
+      backpack or a bag counts and a sliver does not. *(Built as `min_cluster_floor` / `min_region_share`,
+      off by default until tuned from `candidates` on the bedroom pair.)*
+- [x] **T16 Colour evidence.** For Gaussians the depth test calls "same", also compare the newer
       render's colour against the older render from the older cameras (a robust Lab difference over
       ≥ 3 views). Mark the result as "changed appearance" (a third tint). This covers curtains and
       posters.
@@ -146,12 +153,17 @@ setting that hurts can be dropped:
 
 ### Day 4 — buffer, viewer, write-up
 
-- [ ] **T19 `.sog` viewing copy.** Port omnisplat `splat_view.py` (splat-transform) so each commit
+- [x] **T19 `.sog` viewing copy.** Port omnisplat `splat_view.py` (splat-transform) so each commit
       also gets `clean.sog` for the web viewer, so the browser doesn't have to load a 200 MB PLY.
-- [ ] **T20 Run the SceneDiff set again as a stress test only**, and report a pass/fail table. Short
+      *(Built 2026-12-01: clean step and diff copies, Node 24.21.0 + splat-transform 3.8.0 pinned by
+      lockfile in the clean image (not built yet), the app's viewer moved to Spark 2.4.0, which reads
+      SOG. Converter run locally on a synthetic PLY; the viewer change is not yet tried in a browser.)*
+- [ ] **T20 Run the SceneDiff set again as a stress test only** *(code part done 2026-12-01: advice
+      under 15 s and under 60 solved frames; the re-run is a paid batch)*, and report a pass/fail table. Short
       clips should now fail early with clear capture advice rather than produce bad splats: add a
       minimum length or coverage warning (for example under 15 s, or under 60 kept frames).
-- [ ] **T21 Docs.** `docs/reconstruction-notes.md` and `docs/registration-and-diff.md` (new defaults,
+- [ ] **T21 Docs.** *(Defaults and README capture advice done 2026-12-01; the measured numbers wait
+      for T5, T12 and T18.)* `docs/reconstruction-notes.md` and `docs/registration-and-diff.md` (new defaults,
       measured numbers), README capture advice, devlog. Refresh the public demo only if the owner asks.
 
 ## 3. Order if time runs short

@@ -15,6 +15,8 @@ read-only and free. Use it instead of opening JSON under `outputs/` by hand.
   splat, bottom right the diff. Name objects only from what the sheets show.
 - **Removed** (red) is only in the older commit. **Added** (green) is only in the newer one.
   **Unfilmed** (grey) means the newer video never looked there: never call it removed.
+  **Changed appearance** (amber, diffs from 2026-12-01 on): same shape, new colour (a poster,
+  curtains). Its thresholds are unmeasured: say "may" and check the sheets.
 - A diff with status `no_diff` is not a failure of the place; report the reason and that both
   commits are kept.
 - Region sizes are in the reconstruction's own units, not metres (product.md: out of scope).

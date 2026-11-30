@@ -91,3 +91,14 @@ BUILD_ENV: Final = {
     "LDSHARED": "gcc -pthread -shared",
     "LDCXXSHARED": "g++ -pthread -shared",
 }
+
+# The clean image's SOG viewing copy (T19, pipeline/splat_view.py): Node.js and PlayCanvas's
+# splat-transform, both as omnisplat's clean image pins them. Node's sha256 is the
+# node-v24.21.0-linux-x64.tar.xz line of https://nodejs.org/dist/v24.21.0/SHASUMS256.txt, looked
+# up 2026-12-01. splat-transform and its 7 dependencies come from SPLAT_TRANSFORM_DIR's
+# package-lock.json (npm ci, integrity-checked; --ignore-scripts skips webgpu's native install,
+# which `--gpu cpu` never uses). Not built on Modal yet.
+NODE_VERSION: Final = "24.21.0"
+NODE_SHA256: Final = "fd8e59d5a511510f6a298afb548f18c7d2b1be404d8b4a27d94fbe49f56cb2d6"
+SPLAT_TRANSFORM_VERSION: Final = "3.8.0"  # = pipeline.splat_view.SPLAT_TRANSFORM_VERSION
+SPLAT_TRANSFORM_DIR: Final = "infra/modal/splat-transform"  # package.json and package-lock.json

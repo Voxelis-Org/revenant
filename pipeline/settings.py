@@ -11,12 +11,20 @@ from dataclasses import dataclass
 
 GAUSSIAN_CAP = 3_000_000  # proposed, unmeasured; ~0.75 GB at SH 3 so an 8 GB Mac can clean it
 PRIOR_MODES = ("none", "depth", "walls")
+# T8 (2026-12-01): depth priors by default, as omnisplat's site jobs and Voxelis-Kiroween train
+# (plain walls and floors came out fuzzy without them). Not yet measured against "none" on a
+# Revenant room capture (plan T12). A run that cannot fit or load them trains from SfM points
+# and its train report says why; `--priors none` keeps the old path (glass, mirrors).
+DEFAULT_PRIOR_MODE = "depth"
 
 
 @dataclass(frozen=True)
 class ProbeSettings:
     max_duration_s: float = 60.0  # reported by earlier work
     tool_timeout_s: float = 1200.0  # reported by earlier work
+    # proposed (T20): shorter clips get capture advice (not a failure). The SceneDiff clips of 5-12 s
+    # gave blurry, one-sided splats (2026-12-01); the clips that solved well ran 50-60 s.
+    short_clip_s: float = 15.0
 
 
 @dataclass(frozen=True)
@@ -90,7 +98,7 @@ class TrainSettings:
     # Near plane as a share of the median SfM point depth (earlier work's site default 0.03;
     # gsplat's fixed 0.01 lets splats sit right in front of a camera).
     near_plane_share: float = 0.03
-    prior_mode: str = "none"  # learned priors are opt-in until validated on Revenant room captures
+    prior_mode: str = DEFAULT_PRIOR_MODE  # see DEFAULT_PRIOR_MODE (was "none" until 2026-12-01)
     prior_weight: float = 0.08  # proposed log-depth loss weight; fades before the final training phase
     # Starting points backprojected from calibrated depth (was 4096). Voxelis-Kiroween backprojects up
     # to 500k (a third of its splat budget); a third of the 1M MCMC cap here. SfM alone gave 3-5k
@@ -105,6 +113,21 @@ class TrainSettings:
     # Every n-th image is kept out of training and scored at the end (PSNR raw and after a colour
     # fit, SSIM); 0 = off. For comparing settings only: a held-out image does not train the splat.
     holdout_every: int = 0
+    # Normal losses on frames with depth priors (T10; Voxelis-Kiroween config.toml [train] values,
+    # omnisplat gsplat_trainer.py code). Built 2026-12-01 and never run on a GPU, so off by
+    # default: turn them on for the T10 A/B with --train-option normal_lambda=0.05 and
+    # depth_normal_lambda=0.05, and make those the defaults once a run shows they help.
+    # normal_lambda: the splats' rendered normals (each splat's shortest axis) against the prior's
+    # normals, from normal_start_step on every normal_every steps (a second render pass).
+    normal_lambda: float = 0.0
+    normal_start_step: int = 3000
+    normal_every: int = 4
+    # depth_normal_lambda: the normals of the rendered depth against the prior's normals, from
+    # 7/30 of the run on (Voxelis depth_normal_start_fraction), on every step with a prior.
+    depth_normal_lambda: float = 0.0
+    # fused-ssim's CUDA SSIM in the training loss (Voxelis, omnisplat). The training image does not
+    # install fused-ssim yet: until it does, a run that asks for it logs that and uses the conv2d SSIM.
+    fused_ssim: bool = False
 
 
 @dataclass(frozen=True)
@@ -200,6 +223,13 @@ class DiffSettings:
     cluster_voxels: int = 400  # grouping grid: cells along the box's longest side
     join_cells: int = 2  # changed cells this many cells apart (either way) are one group
     min_cluster: int = 1000  # gone Gaussians in a group for it to count (a desk bottle: ~1,600)
+    # T15 (2026-12-01; proposed, unmeasured): a group under min_cluster still counts when it holds
+    # at least min_cluster_floor changed Gaussians AND its 2-98 % box's diagonal is at least
+    # min_region_share of the diff box's diagonal, so a bag or a backpack counts and a dense
+    # speck does not. 0 = off (only min_cluster, the behaviour before). Tune from diff.json
+    # `candidates` (largest_groups with largest_group_extents); the plan proposes 150 and 0.005.
+    min_cluster_floor: int = 0
+    min_region_share: float = 0.005
     join_share: float = 0.02  # a group of min_cluster / 4 this close (share of the box) joins a kept one
     max_thinness: float = 0.15  # second extent under this share of the longest: a sliver, dropped
     box_quantile: float = 0.02  # the box: 2-98 % of both commits' SfM points ...
@@ -225,7 +255,21 @@ class DiffSettings:
     # 6-unit room, 3.0 degrees, and no change found).
     max_fine_shift: float = 0.03
     max_fine_turn_deg: float = 2.0
-    tint: float = 0.7  # share of the tint colour in added (green) and removed (red) parts
+    tint: float = 0.7  # share of the tint colour in added (green), removed (red) and appearance (amber) parts
+    # Colour evidence (T16, 2026-12-01; proposed, unmeasured). A newer Gaussian the depth test
+    # calls the same is "changed appearance" when the two commits' floater-free renders, from the
+    # same camera (both videos' cameras), differ in colour where it lies on both surfaces: a
+    # curtain or poster swapped. Each view's colours are first matched by a per-channel gain
+    # (exposure and white balance), then compared as a CIE76 Lab distance with lightness weighted
+    # by colour_luma_weight, after a box blur of colour_blur pixels (small misalignments of texture).
+    colour_check: bool = True  # proposed: False skips the extra renders (geometry-only diff, as before)
+    colour_margin: float = 20.0  # proposed: Lab distance over which a view calls the colour different
+    colour_luma_weight: float = 0.5  # proposed: lightness counts half (shading differs between trainings)
+    colour_depth_margin: float = 0.03  # proposed: relative depth to both rendered surfaces for a view to compare
+    min_colour_views: int = 3  # proposed: views that call it different, at least ...
+    colour_share: float = 0.7  # proposed: ... and this share of the views that compared it (like gone_share)
+    colour_blur: int = 2  # proposed: box blur radius, pixels of the max_edge renders
+    colour_min_pixels: int = 50  # proposed: fewer compared pixels in a view: no gain match, the view is skipped
 
 
 @dataclass(frozen=True)
@@ -247,6 +291,30 @@ def settings_dict(obj: object) -> dict:
     return dataclasses.asdict(obj)
 
 
+# `revenant commit --preset` (T11, 2026-12-01; proposed, unmeasured until the T12 runs). Frame cap
+# 120 / 150 / 200 (earlier work's frame presets), training steps 7k / 15k / 30k (omnisplat and
+# Voxelis presets) and the MCMC splat cap 1M / 1M / 2M (earlier work: 1M at 15k steps scored as 2M).
+# "default" is exactly the dataclass defaults. Explicit --train-option values win over a preset.
+PRESETS: dict[str, dict[str, dict]] = {
+    "fast": {"frames": {"frame_cap": 120}, "train": {"steps": 7_000, "mcmc_cap": 1_000_000}},
+    "default": {"frames": {"frame_cap": 150}, "train": {"steps": 15_000, "mcmc_cap": 1_000_000}},
+    "quality": {"frames": {"frame_cap": 200}, "train": {"steps": 30_000, "mcmc_cap": 2_000_000}},
+}
+DEFAULT_PRESET = "default"
+
+
+def preset_settings(
+    preset: str = DEFAULT_PRESET, *, prior_mode: str = DEFAULT_PRIOR_MODE, train_options: dict | None = None
+) -> Settings:
+    """The Settings of a commit: the preset's frame and training values, then `prior_mode` and the
+    explicit `train_options` (parse_train_options) on top. Unknown presets raise ValueError."""
+    if preset not in PRESETS:
+        raise ValueError(f"unknown preset {preset!r}; expected one of {', '.join(PRESETS)}")
+    values = PRESETS[preset]
+    train = {**values["train"], **(train_options or {}), "prior_mode": prior_mode}
+    return Settings(frames=FrameSettings(**values["frames"]), train=TrainSettings(**train))
+
+
 def parse_train_options(pairs: list[str] | tuple[str, ...]) -> dict:
     """`KEY=VALUE` strings -> TrainSettings overrides, each value converted to the field's type.
     For comparing training settings (`revenant commit --train-option exposure_lr=0`). Unknown keys,
@@ -261,6 +329,12 @@ def parse_train_options(pairs: list[str] | tuple[str, ...]) -> dict:
         if key in out:
             raise ValueError(f"train option {key!r} is given twice")
         default = getattr(TrainSettings, key)
+        if isinstance(default, bool):  # bool("false") is True: spell the values out
+            word = text.strip().lower()
+            if word not in ("true", "false", "1", "0"):
+                raise ValueError(f"train option {key}: {text!r} is not true or false")
+            out[key] = word in ("true", "1")
+            continue
         try:
             out[key] = type(default)(text.strip())
         except ValueError as exc:

@@ -17,7 +17,14 @@ from pipeline.paths import COMMIT_NAME, NAME_JOIN, diff_dir, outputs_root, run_p
 from pipeline.project import OUTPUTS_ENV, Project, find_project, init_project
 from pipeline.reports import read_report
 from pipeline.run import FolderState, RunRequest, folder_state, run_commit
-from pipeline.settings import PRIOR_MODES, Settings, TrainSettings, parse_train_options
+from pipeline.settings import (
+    DEFAULT_PRESET,
+    DEFAULT_PRIOR_MODE,
+    PRESETS,
+    PRIOR_MODES,
+    parse_train_options,
+    preset_settings,
+)
 from pipeline.spend_gate import ENV_VAR, approved
 from pipeline.tools import ColmapCli, FfmpegDecoder, FfprobeTool, ModalTool, SubprocessChildRunner, Tools
 
@@ -38,7 +45,18 @@ def build_parser() -> argparse.ArgumentParser:
     commit.add_argument("video", help="path to the video file")
     commit.add_argument("--name", required=True, help=f"the Commit_Name, matching {COMMIT_NAME.pattern}")
     commit.add_argument("--until", choices=["cameras"], help="stop after the cameras step (no training)")
-    commit.add_argument("--priors", choices=PRIOR_MODES, default="none", help="optional depth or wall-refined geometry")
+    commit.add_argument(
+        "--priors",
+        choices=PRIOR_MODES,
+        default=DEFAULT_PRIOR_MODE,
+        help=f"geometry priors (default {DEFAULT_PRIOR_MODE}; none trains from camera-solve points only)",
+    )
+    commit.add_argument(
+        "--preset",
+        choices=list(PRESETS),
+        default=DEFAULT_PRESET,
+        help="frame cap / training steps / splat cap: fast 120/7k/1M, default 150/15k/1M, quality 200/30k/2M",
+    )
     commit.add_argument(
         "--train-option",
         action="append",
@@ -203,17 +221,25 @@ def _commit(args: argparse.Namespace, root: Path, project: Project | None, *, lo
         print(f"cannot read video: {args.video}", file=sys.stderr)
         return EXIT_USAGE
 
-    if REMOTE_CAMERAS and not local:
-        code = _remote_cameras(video, args.name, root)
-        if code is not None:
-            return code
-    req = RunRequest(video=video, video_arg=args.video, commit_name=args.name, until=args.until, local=local)
     try:
         options = parse_train_options(args.train_option)
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return EXIT_USAGE
-    settings = Settings(train=TrainSettings(prior_mode=args.priors, **options))
+    settings = preset_settings(args.preset, prior_mode=args.priors, train_options=options)
+    if REMOTE_CAMERAS and not local:
+        code = _remote_cameras(video, args.name, root, settings.frames.frame_cap)
+        if code is not None:
+            return code
+    req = RunRequest(
+        video=video,
+        video_arg=args.video,
+        commit_name=args.name,
+        until=args.until,
+        local=local,
+        preset=args.preset,
+        train_options=tuple(args.train_option),
+    )
     tools = real_tools()
     with _local_lock(root, local), _local_lock(root, local, f"commit-{args.name}"):
         if project:
@@ -224,11 +250,11 @@ def _commit(args: argparse.Namespace, root: Path, project: Project | None, *, lo
                 if video.resolve().parent != upload.resolve():
                     raise UsageError(f"{args.name!r} is reserved for a video added through the web app")
         if local and args.until is None:
-            from infra.local import check_cuda, geometry_weights, train
+            from infra.local import check_cuda, geometry_problem, train
 
             print(f"Local GPU: {check_cuda()}", flush=True)
-            if args.priors != "none":
-                geometry_weights()
+            if args.priors != "none" and (problem := geometry_problem()):
+                print(f"geometry: {args.priors} priors unavailable here, training from camera-solve points ({problem})")
             tools.local_train = train
         outcome = run_commit(req, outputs_root=root, tools=tools, settings=settings, env=os.environ)
         if outcome.exit_code == 0 and project and args.until is None:
@@ -284,7 +310,7 @@ def _history(command: str, target: str | None, root: Path) -> int:
     return 0
 
 
-def _remote_cameras(video: Path, name: str, root: Path) -> int | None:
+def _remote_cameras(video: Path, name: str, root: Path, frame_cap: int) -> int | None:
     """Frames and cameras on Modal unless the local Run_Folder already holds them. None to go on."""
     paths = run_paths(root, name)
     sha = sha256_file(video)
@@ -303,7 +329,7 @@ def _remote_cameras(video: Path, name: str, root: Path) -> int | None:
     paths.root.mkdir(parents=True, exist_ok=True)
     for folder in (paths.frames, paths.match, paths.colmap, paths.scene, paths.reports):
         reset_dir(paths.root, folder)
-    code, out, err = remote_cameras(video, name, sha, paths.root)
+    code, out, err = remote_cameras(video, name, sha, paths.root, frame_cap)
     if code != 0:
         for line in out:
             print(line)

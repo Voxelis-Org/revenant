@@ -4,15 +4,20 @@ the older video filmed, and faint floaters in front of the newer cameras."""
 
 from __future__ import annotations
 
+import dataclasses
+
 import numpy as np
 from hypothesis import given
 from hypothesis import strategies as st
 
 from pipeline.diff import (
     ADDED,
+    APPEARANCE,
     REMOVED,
     UNFILMED,
     _components,
+    colour_distance,
+    colours,
     diff_commits,
     icp,
     move_rigid,
@@ -63,18 +68,21 @@ def box_surface(lo: tuple[float, ...], hi: tuple[float, ...], step: float) -> np
     return pts[on]
 
 
-def splat(points: np.ndarray, alpha: np.ndarray | float = 0.9) -> object:
+def splat(points: np.ndarray, alpha: np.ndarray | float = 0.9, rgb: np.ndarray | None = None) -> object:
     n = len(points)
     rot = np.tile([1.0, 0, 0, 0], (n, 1))
     a = np.broadcast_to(np.asarray(alpha, dtype=np.float64), (n,))
-    return sh0(points, np.full((n, 3), 0.6), a, np.full((n, 3), np.log(0.01)), rot)
+    c = np.full((n, 3), 0.6) if rgb is None else np.broadcast_to(np.asarray(rgb, dtype=np.float64), (n, 3))
+    return sh0(points, c, a, np.full((n, 3), np.log(0.01)), rot)
 
 
 def zbuffer_renderer(g: object):
-    """Centres of Gaussians with opacity >= 0.5 drawn as 5x5 pixel squares; nearest depth wins."""
+    """Centres of Gaussians with opacity >= 0.5 drawn as 5x5 pixel squares; nearest depth wins,
+    and its flat colour is the pixel's colour."""
     xyz = np.asarray(g.positions, dtype=np.float64)
     keep = 1.0 / (1.0 + np.exp(-np.asarray(g.opacity, dtype=np.float64))) >= 0.5
     xyz = xyz[keep]
+    rgb = colours(g)[keep]
 
     def render(w2c: np.ndarray, k: np.ndarray, w: int, h: int):
         depth = np.full((h, w), np.inf)
@@ -83,14 +91,21 @@ def zbuffer_renderer(g: object):
         ok = z > 1e-6
         u = np.floor(k[0, 0] * p[ok, 0] / z[ok] + k[0, 2]).astype(int)
         v = np.floor(k[1, 1] * p[ok, 1] / z[ok] + k[1, 2]).astype(int)
-        zz = z[ok]
-        for du in range(-2, 3):
-            for dv in range(-2, 3):
-                uu, vv = u + du, v + dv
-                inside = (uu >= 0) & (uu < w) & (vv >= 0) & (vv < h)
-                np.minimum.at(depth, (vv[inside], uu[inside]), zz[inside])
+        zz, cc = z[ok], rgb[ok]
+        offsets = [(du, dv) for du in range(-2, 3) for dv in range(-2, 3)]
+        for du, dv in offsets:
+            uu, vv = u + du, v + dv
+            inside = (uu >= 0) & (uu < w) & (vv >= 0) & (vv < h)
+            np.minimum.at(depth, (vv[inside], uu[inside]), zz[inside])
+        image = np.zeros((h, w, 3))
+        for du, dv in offsets:
+            uu, vv = u + du, v + dv
+            inside = (uu >= 0) & (uu < w) & (vv >= 0) & (vv < h)
+            nearest = inside.copy()
+            nearest[inside] = zz[inside] == depth[vv[inside], uu[inside]]
+            image[vv[nearest], uu[nearest]] = cc[nearest]
         alpha = np.isfinite(depth).astype(np.float64)
-        return np.zeros((h, w, 3)), np.where(np.isfinite(depth), depth, 0.0), alpha
+        return image, np.where(np.isfinite(depth), depth, 0.0), alpha
 
     return render
 
@@ -138,6 +153,77 @@ def test_added_removed_unfilmed_and_floaters() -> None:
     # removed parts are solid red, added ones green
     rgb = 0.5 + 0.28209479177387814 * result.diff.f_dc
     assert (rgb[labels == REMOVED][:, 0] > 0.8).all() and (rgb[labels == ADDED][:, 1] > 0.8).all()
+    # same colours on both sides: no changed appearance
+    assert c["appearance"] == 0 and c["region_counts"]["appearance"] == 0, c
+    assert not (labels == APPEARANCE).any()
+
+
+# --- colour evidence (T16) ------------------------------------------------------------------------
+
+
+def _poster_pair(poster_rgb: tuple[float, float, float], gain: tuple[float, float, float]):
+    """A grey floor filmed by both videos; in the newer commit a 0.4 x 0.4 patch of it (a poster)
+    has `poster_rgb`, and every newer colour is scaled by `gain` (another exposure)."""
+    floor = grid((-1, -1, 0), (1, 1, 0), 0.02)
+    poster = (floor[:, 0] >= 0.2) & (floor[:, 0] <= 0.6) & (floor[:, 1] >= -0.7) & (floor[:, 1] <= -0.3)
+    ring = [np.array([2.2 * np.cos(a), 2.2 * np.sin(a), 1.5]) for a in np.linspace(0, 2 * np.pi, 16, endpoint=False)]
+    older_scene = scene(ring, np.zeros(3), floor)
+    newer_scene = scene([c for c in ring if c[1] < 0.5], np.array([0, -0.3, 0]), floor)
+    base = np.full((len(floor), 3), 0.6)
+    new_rgb = base.copy()
+    new_rgb[poster] = poster_rgb
+    older = splat(floor, rgb=base)
+    newer = splat(floor, rgb=np.clip(new_rgb * np.asarray(gain), 0, 1))
+    return older, newer, older_scene, newer_scene, floor, poster
+
+
+# The z-buffer's 5x5 squares put a grazing floor point up to ~2 % in front of its own rendered
+# depth, so these floor-only scenes judge "real" at 5 % (the default 2 % suits gsplat renders).
+POSTER = DiffSettings(min_cluster=20, real_margin=0.05)
+
+
+def test_a_swapped_poster_is_changed_appearance_despite_an_exposure_change() -> None:
+    older, newer, older_scene, newer_scene, floor, poster = _poster_pair((0.85, 0.15, 0.1), (0.85, 0.8, 0.72))
+    result = diff_commits(older, newer, older_scene, newer_scene, zbuffer_renderer, POSTER)
+    assert result.ok, result.reason
+    c = result.counts
+    assert c["added"] == 0 and c["removed"] == 0, c
+    assert c["appearance"] >= 0.6 * poster.sum(), c
+    assert c["region_counts"]["appearance"] == 1, c
+    region = next(g for g in c["regions"] if g["kind"] == "appearance")
+    assert np.allclose(region["centre"][:2], [0.4, -0.5], atol=0.08), region
+    assert c["candidates"]["appearance"]["candidates"] > 0
+    labels = result.diff.extras["change"]
+    pos = result.diff.positions[labels == APPEARANCE]
+    on_poster = (pos[:, 0] >= 0.19) & (pos[:, 0] <= 0.61) & (pos[:, 1] >= -0.71) & (pos[:, 1] <= -0.29)
+    near = (pos[:, 0] > 0.09) & (pos[:, 0] < 0.71) & (pos[:, 1] > -0.81) & (pos[:, 1] < -0.19)
+    assert on_poster.mean() > 0.7 and near.all()  # the blur and the 5x5 squares bleed a few points
+    rgb = 0.5 + 0.28209479177387814 * result.diff.f_dc[labels == APPEARANCE]
+    assert (rgb[:, 0] > 0.8).all() and (rgb[:, 2] < 0.3).all()  # amber
+    assert len(result.diff.positions) == len(floor)  # every newer Gaussian shown once
+
+
+def test_exposure_change_alone_is_not_changed_appearance() -> None:
+    older, newer, older_scene, newer_scene, _, _ = _poster_pair((0.6, 0.6, 0.6), (0.7, 0.75, 0.8))
+    result = diff_commits(older, newer, older_scene, newer_scene, zbuffer_renderer, POSTER)
+    assert result.ok and result.counts["appearance"] == 0, result.counts
+
+
+def test_colour_check_off_keeps_the_geometry_only_diff() -> None:
+    older, newer, older_scene, newer_scene, _, _ = _poster_pair((0.85, 0.15, 0.1), (1.0, 1.0, 1.0))
+    s = dataclasses.replace(POSTER, colour_check=False)
+    result = diff_commits(older, newer, older_scene, newer_scene, zbuffer_renderer, s)
+    assert result.counts["appearance"] == 0 and result.counts["region_counts"]["appearance"] == 0
+
+
+@given(st.floats(0.3, 3.0), st.floats(0.3, 3.0), st.floats(0.3, 3.0), st.integers(0, 2**32 - 1))
+def test_colour_distance_ignores_a_gain_per_channel(r: float, g: float, b: float, seed: int) -> None:
+    rng = np.random.default_rng(seed)
+    a = rng.uniform(0.05, 0.25, size=(200, 3))  # dark enough that no channel clips after the gain
+    lin = ((a + 0.055) / 1.055) ** 2.4 * np.array([r, g, b])
+    srgb = np.where(lin <= 0.0031308, 12.92 * lin, 1.055 * lin ** (1 / 2.4) - 0.055)
+    assert colour_distance(a, srgb, 0.5).max() < 1.0
+    assert colour_distance(a, 1 - a, 0.5).mean() > 20  # an actual change of colour
 
 
 def test_no_diff_when_nothing_lines_up() -> None:
@@ -227,3 +313,55 @@ def test_far_points_seen_through_a_window_no_longer_stretch_the_box() -> None:
     assert (hi - lo).max() > 30
     lo, hi = filmed_box([sc], 0.02, 0.1, camera_reach=2.0)
     assert (hi - lo).max() < 10 and np.all(lo <= -1.5) and np.all(hi >= 1.5)
+
+
+# --- cluster size relative to the scene (T15) -----------------------------------------------------
+
+
+def _two_objects() -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """400 changed Gaussians filling a 0.3-unit cube (a bag) and 400 in a 0.02-unit speck, in a
+    10-unit box (diagonal 17.3: the cube spans ~2.6 % of it, the speck ~0.2 %)."""
+    rng = np.random.default_rng(5)
+    bag = rng.uniform([1.0, 1.0, 0.0], [1.3, 1.3, 0.3], size=(400, 3))
+    speck = rng.uniform([-2.0, -2.0, 0.0], [-1.98, -1.98, 0.02], size=(400, 3))
+    xyz = np.concatenate([bag, speck])
+    return xyz, np.ones(len(xyz), bool), np.full(3, -5.0), np.full(3, 5.0)
+
+
+def test_default_cluster_size_is_unchanged() -> None:
+    from pipeline.diff import keep_clusters
+
+    xyz, changed, lo, hi = _two_objects()
+    stats: dict = {}
+    keep, groups = keep_clusters(xyz, changed, np.zeros(len(xyz), bool), lo, hi, DiffSettings(), stats)
+    assert not keep.any() and groups == []  # both under min_cluster 1,000, the floor is off
+    assert stats["largest_groups"] == [400, 400] and stats["floor_groups"] == 0
+    big, small = max(stats["largest_group_extents"]), min(stats["largest_group_extents"])
+    assert 0.015 < big < 0.04 and small < 0.003
+
+
+def test_floor_keeps_a_bag_and_drops_a_speck() -> None:
+    from pipeline.diff import keep_clusters
+
+    xyz, changed, lo, hi = _two_objects()
+    s = DiffSettings(min_cluster_floor=150, min_region_share=0.005)
+    stats: dict = {}
+    keep, groups = keep_clusters(xyz, changed, np.zeros(len(xyz), bool), lo, hi, s, stats)
+    assert keep[:400].all() and not keep[400:].any()
+    assert len(groups) == 1 and groups[0]["gaussians"] == 400 and stats["floor_groups"] == 1
+    # under the floor's count, even a large group stays out
+    keep, _ = keep_clusters(xyz, changed, np.zeros(len(xyz), bool), lo, hi, DiffSettings(min_cluster_floor=500))
+    assert not keep.any()
+    # min_cluster alone still keeps any shape
+    keep, _ = keep_clusters(xyz, changed, np.zeros(len(xyz), bool), lo, hi, DiffSettings(min_cluster=300))
+    assert keep.all()
+
+
+def test_no_candidates_still_reports_stats() -> None:
+    from pipeline.diff import keep_clusters
+
+    xyz, _, lo, hi = _two_objects()
+    stats: dict = {}
+    none = np.zeros(len(xyz), bool)
+    keep, groups = keep_clusters(xyz, none, none, lo, hi, DiffSettings(), stats)
+    assert not keep.any() and groups == [] and stats["candidates"] == 0 and stats["largest_groups"] == []

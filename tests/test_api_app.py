@@ -80,7 +80,7 @@ class FakeJobs:
         return dict(job)
 
     def submit_commit(
-        self, commit: str, video: Path, *, place: str | None = None, then_diff: str | None = None, priors: str = "none"
+        self, commit: str, video: Path, *, place: str | None = None, then_diff: str | None = None, priors: str = "depth"
     ):
         self.check_can_submit()
         video = Path(video)
@@ -88,7 +88,7 @@ class FakeJobs:
             {"commit": commit, "video": video, "place": place, "then_diff": then_diff, "bytes": video.read_bytes()}
         )
         args = ["commit", str(video), "--name", commit]
-        if priors != "none":
+        if priors != "depth":
             args += ["--priors", priors]
         return self._add(kind="commit", commit=commit, place=place, then_diff=then_diff, args=args)
 
@@ -1003,18 +1003,18 @@ class FakeLauncher:
         return 0
 
 
-@pytest.mark.parametrize("priors", ["none", "walls"])
-def test_upload_with_the_real_job_queue(root: Path, desk: str, priors: str) -> None:
+@pytest.mark.parametrize("priors", [None, "none", "depth", "walls"])
+def test_upload_with_the_real_job_queue(root: Path, desk: str, priors: str | None) -> None:
     launcher = FakeLauncher(root)
     ticks = iter(range(1_795_000_000, 1_795_000_100))  # one second per reading: jobs order by created_at
     queue = JobQueue(root, launcher, approved=True, max_jobs=3, env={}, clock=lambda: float(next(ticks)))
     app = make_app(root, queue)
-    query = "" if priors == "none" else f"priors={priors}"
+    query = "" if priors is None else f"priors={priors}"
     r = call(app, "PUT", "/api/v1/places/desk/commits/b", body=b"video bytes", content_type="video/mp4", query=query)
     assert r.status == 202
     job = r.json()["job"]
     assert (job["kind"], job["state"], job["then_diff"], job["place"]) == ("commit", "queued", "a", "desk")
-    extra = [] if priors == "none" else ["--priors", priors]
+    extra = [] if priors in (None, "depth") else ["--priors", priors]  # depth is the CLI default (T8)
     assert job["args"] == ["commit", str((root / "_uploads" / "b" / "video.mp4").absolute()), "--name", "b", *extra]
     assert call(app, path="/api/v1/health").json()["jobs_left"] == 2
 
@@ -1164,3 +1164,13 @@ def test_serve_on_a_busy_port_touches_no_job(root: Path, capsys: pytest.CaptureF
         first.server_close()
     assert f"cannot listen on 127.0.0.1:{port}" in capsys.readouterr().err
     assert json.loads((root / "_jobs" / f"{record['id']}.json").read_text())["state"] == "running"
+
+
+def test_the_sog_viewing_copy_is_served_as_a_zip(app, root: Path) -> None:
+    """T19: splat/clean.sog (pipeline/splat_view.py) goes out like the PLY, as application/zip."""
+    make_commit(root, "a", splat=b"ply\n")
+    (root / "a" / "splat" / "clean.sog").write_bytes(b"PK\x03\x04sog")
+    r = call(app, path="/api/v1/commits/a/files/splat/clean.sog")
+    assert r.status == 200 and r.body == b"PK\x03\x04sog"
+    assert dict(r.headers)["Content-Type"] == "application/zip"
+    assert call(app, path="/api/v1/commits/a/files/splat/clean.zip").status == 404

@@ -67,12 +67,12 @@ export function filenameHeader(name) {
  * connection closed without an answer, which a refused upload can look like: check /health
  * first). `onProgress(sentBytes, totalBytes)` is called while the body goes out.
  */
-export function uploadVideo(place, commit, file, { diff = true, priors = "none", onProgress } = {}) {
+export function uploadVideo(place, commit, file, { diff = true, priors = "depth", onProgress } = {}) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     const params = new URLSearchParams();
     if (!diff) params.set("diff", "0");
-    if (priors !== "none") params.set("priors", priors);
+    params.set("priors", priors); // always explicit: the server default is depth since 2026-12-01
     const query = params.toString();
     xhr.open("PUT", apiUrl(`places/${seg(place)}/commits/${seg(commit)}${query ? `?${query}` : ""}`));
     xhr.setRequestHeader("X-Revenant", "1");

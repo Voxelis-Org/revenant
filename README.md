@@ -18,11 +18,11 @@ Open the desk demo, then choose **Explore in 3D**. Orbit the desk, use **Walk** 
 ![Desk diff with removed regions highlighted in red](web/demo/assets/desk-diff-redacted.jpg)
 
 
-**Red** marks candidate removals, **green** marks candidate additions, and **grey** marks areas with too little coverage to judge. The November 21 Modal run found three removals, and marks the face-wash box green where it was moved. The full app shows the capture history and evidence for the runs in your local `outputs/` directory, or in `.revenant/outputs/` for a local project. [Run evidence](docs/kiroween-submission.md#desk-run-results) · [Local app](http://127.0.0.1:8780/)
+**Red** marks candidate removals, **green** marks candidate additions, and **grey** marks areas with too little coverage to judge. Diffs made from 2026-12-01 on can also mark **amber**: the same shape with a new colour, such as a swapped poster (thresholds not yet measured). The November 21 Modal run found three removals, and marks the face-wash box green where it was moved. The full app shows the capture history and evidence for the runs in your local `outputs/` directory, or in `.revenant/outputs/` for a local project. [Run evidence](docs/kiroween-submission.md#desk-run-results) · [Local app](http://127.0.0.1:8780/)
 
 ## Compare your own captures
 
-Record two phone videos of the same place, at most 60 seconds each. Keep the scene still during each take. Move the phone slowly and include overlapping views of stable surfaces and the areas you want to compare. Then process them on your own GPU or on Modal. Both backends run the same pipeline, write the same reports, and open in the same web app.
+Record two phone videos of the same place, ideally 30-60 seconds each (60 s is the limit). Clips under 15 s, or that solve fewer than 60 frames, get capture advice: they tend to give blurry, one-sided splats. Keep the scene still during each take. Walk a slow path that circles back over the same area, and include overlapping views of stable surfaces and the areas you want to compare. Then process them on your own GPU or on Modal. Both backends run the same pipeline, write the same reports, and open in the same web app.
 
 ### Local GPU
 
@@ -72,11 +72,13 @@ Choose a reconstruction mode on each commit, on either backend. For diffs, Reven
 
 | CLI flag | Upload form | Training geometry |
 | --- | --- | --- |
-| `--priors none` (default) | Standard | Starts from COLMAP points |
-| `--priors depth` | Depth priors | Calibrates MoGe-2 depth to observed COLMAP points |
+| `--priors depth` (default since 2026-12-01) | Depth priors (default) | Calibrates MoGe-2 depth to observed COLMAP points |
+| `--priors none` | Standard | Starts from COLMAP points |
 | `--priors walls` | Depth + wall refinement | Tests planar depth corrections across separate camera views |
 
-Depth and wall refinement add GPU work. Local projects need the optional MoGe-2 install described in the [local guide](docs/local.md#optional-depth-and-wall-priors). The commit report records the mode used and explains any fallback. To upload from the browser, run `revenant gui` in a local project. For Modal, stop the viewing server and start it with `REVENANT_APPROVED_SPEND=1 uv run revenant serve`. Create a place and choose **Add a commit**. With the follow-up option selected, a successful capture queues a diff against the previous commit when a job slot is available. [Geometry priors](docs/reconstruction-notes.md#optional-geometry-priors) · [Web app guide](docs/web.md)
+`--preset fast|default|quality` (CLI only) sets the frame cap, training steps and splat cap together: 120 / 7k / 1M, 150 / 15k / 1M (the default) or 200 / 30k / 2M. These values have not been measured against each other yet. A `--train-option KEY=VALUE` overrides the preset, and the commit report records both.
+
+Depth and wall refinement add GPU work; when depth cannot be fitted or loaded, the commit trains from COLMAP points and its report says why. The new default has not yet been measured against `none` on a room capture; use `--priors none` for glass or mirrors. Local projects need the optional MoGe-2 install described in the [local guide](docs/local.md#optional-depth-and-wall-priors). The commit report records the mode used and explains any fallback. To upload from the browser, run `revenant gui` in a local project. For Modal, stop the viewing server and start it with `REVENANT_APPROVED_SPEND=1 uv run revenant serve`. Create a place and choose **Add a commit**. With the follow-up option selected, a successful capture queues a diff against the previous commit when a job slot is available. [Geometry priors](docs/reconstruction-notes.md#optional-geometry-priors) · [Web app guide](docs/web.md)
 
 ## Review evidence and read history
 

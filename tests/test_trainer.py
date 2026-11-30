@@ -319,3 +319,69 @@ def test_train_options_are_typed_and_checked() -> None:
     for bad in (["nope=1"], ["prior_mode=depth"], ["steps"], ["steps=1.5"], ["steps=1", "steps=2"]):
         with pytest.raises(ValueError):
             parse_train_options(bad)
+
+
+# --- normal losses and fused SSIM (T10; Voxelis config.toml, omnisplat gsplat_trainer) -----------
+
+from infra.modal.trainer import depth_normal_weight_at, normal_weight_at  # noqa: E402
+from pipeline.priors import camera_facing_normals  # noqa: E402
+
+
+def test_normal_losses_are_off_by_default_and_scheduled_when_on() -> None:
+    off = make_plan({"steps": 30_000}, tiny_scene(CENTRES))
+    assert off.normal_lambda == 0 and off.depth_normal_lambda == 0 and not off.fused_ssim
+    assert normal_weight_at(5000, off) == 0 and depth_normal_weight_at(20_000, off) == 0
+    on = make_plan(
+        {"steps": 30_000, "normal_lambda": 0.05, "depth_normal_lambda": 0.05, "fused_ssim": True},
+        tiny_scene(CENTRES),
+    )
+    assert on.depth_normal_start == 7_000 and on.normal_start == 3000 and on.fused_ssim
+    assert [normal_weight_at(s, on) for s in (2999, 3000, 3001, 3004, 3008)] == [0, 0.05, 0, 0.05, 0.05]
+    assert depth_normal_weight_at(6999, on) == 0 and depth_normal_weight_at(7000, on) == 0.05
+    for bad in ({"normal_lambda": -1.0}, {"normal_every": 0}, {"depth_normal_lambda": -0.1}):
+        with pytest.raises(ValueError):
+            make_plan(bad, tiny_scene(CENTRES))
+
+
+def test_bool_train_options_are_spelled_out() -> None:
+    assert parse_train_options(["fused_ssim=true"]) == {"fused_ssim": True}
+    assert parse_train_options(["fused_ssim=0"]) == {"fused_ssim": False}
+    with pytest.raises(ValueError, match="true or false"):
+        parse_train_options(["fused_ssim=yes"])
+
+
+def test_prior_normals_are_turned_to_face_the_camera() -> None:
+    k = np.array([[10.0, 0, 2], [0, 10.0, 2], [0, 0, 1]])
+    normal = np.zeros((4, 4, 3))
+    normal[..., 2] = 2.0  # pointing away from the camera, not unit
+    normal[0, 0] = 0.0  # missing
+    out = camera_facing_normals(normal, k)
+    np.testing.assert_allclose(out[1:, :, 2], -1.0)
+    assert (out[0, 0] == 0).all()
+    np.testing.assert_allclose(np.linalg.norm(out[1:], axis=-1), 1.0, atol=1e-6)
+    np.testing.assert_allclose(camera_facing_normals(-normal, k), out)  # either sign in, same out
+
+
+def test_torch_normal_helpers_on_a_plane() -> None:
+    """Runs where torch is installed (the GPU images, a CUDA workstation); skipped on the Mac."""
+    torch = pytest.importorskip("torch")
+    from infra.modal.trainer import _depth_normal_loss, _depth_to_normals, _gaussian_normals, _normal_loss
+
+    k = torch.tensor([[20.0, 0, 8], [0, 20.0, 8], [0, 0, 1]])
+    depth = torch.full((16, 16), 3.0)  # a wall facing the camera
+    normals, valid = _depth_to_normals(depth, k)
+    assert valid[1:-1, 1:-1].all() and not valid[0].any()
+    assert torch.allclose(normals[valid], torch.tensor([0.0, 0.0, -1.0]).expand_as(normals[valid]), atol=1e-5)
+    prior = torch.zeros(16, 16, 3)
+    prior[..., 2] = -1.0
+    alpha = torch.ones(1, 1, 16, 16)
+    assert float(_depth_normal_loss(depth[None, None], alpha, depth, prior, k)) < 1e-6
+    tilted = torch.nn.functional.normalize(torch.tensor([1.0, 0.0, -1.0]), dim=0).expand(16, 16, 3)
+    assert float(_depth_normal_loss(depth[None, None], alpha, depth, tilted, k)) == pytest.approx(1 - 2**-0.5, abs=1e-4)
+    # a flat disc in the z = 3 plane, shortest axis z: its normal faces the camera at the origin
+    quats = torch.tensor([[1.0, 0, 0, 0]])
+    scales = torch.log(torch.tensor([[0.1, 0.1, 0.001]]))
+    n = _gaussian_normals(quats, scales, torch.tensor([[0.0, 0.0, 3.0]]), torch.eye(4))
+    assert torch.allclose(n, torch.tensor([[0.0, 0.0, -1.0]]))
+    rendered = 0.5 * torch.tensor([0.0, 0.0, -1.0]).view(1, 3, 1, 1).expand(1, 3, 32, 32)  # half-covered colour
+    assert float(_normal_loss(rendered, 0.6 * torch.ones(1, 1, 32, 32), prior)) < 1e-6

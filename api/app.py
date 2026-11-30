@@ -41,7 +41,7 @@ from api.common import (
     check_name,
 )
 from pipeline.fsutil import atomic_open, file_lock, inside
-from pipeline.settings import PRIOR_MODES
+from pipeline.settings import DEFAULT_PRIOR_MODE, PRIOR_MODES
 
 API_PREFIX = ("api", "v1")
 CHUNK = 1 << 20  # uploads are read and files sent in 1 MiB pieces
@@ -226,6 +226,8 @@ def diff_wanted(query: Mapping[str, list[str]]) -> bool:
 def content_type(name: str) -> str:
     if name.lower().endswith(".ply"):
         return "application/octet-stream"
+    if name.lower().endswith(".sog"):  # a ZIP of meta.json and WebP images (pipeline/splat_view.py)
+        return "application/zip"
     ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
     if ctype.startswith("text/") or ctype in ("application/javascript", "text/javascript"):
         ctype += "; charset=utf-8"
@@ -416,10 +418,10 @@ class App:
         if "__" in commit:  # outputs/_diffs/<older>__<newer> would be ambiguous (docs/api.md)
             raise BadRequest(f"a new commit name cannot contain '__' (diff folders join two names with it): {commit!r}")
         want_diff = diff_wanted(req.query)
-        prior_values = req.query.get("priors", ["none"])
+        prior_values = req.query.get("priors", [DEFAULT_PRIOR_MODE])
         if len(prior_values) != 1 or prior_values[0] not in PRIOR_MODES:
             raise BadRequest("priors must be none, depth or walls")
-        geometry = {"priors": prior_values[0]} if prior_values[0] != "none" else {}
+        geometry = {"priors": prior_values[0]}
         if (self.root / commit).exists() or (self.root / commit).is_symlink():
             raise Conflict(f"commit name {commit!r} is already used by outputs/{commit}")
         taken = store.place_of(self.root, commit)

@@ -17,6 +17,7 @@ from pipeline.errors import UsageError
 from pipeline.fsutil import atomic_write_bytes, atomic_write_json, reset_dir, sha256_file
 from pipeline.paths import run_paths
 from pipeline.settings import CameraSettings, TrainSettings, settings_dict
+from pipeline.splat_view import view_copies
 from pipeline.tools import ColmapCli, FfmpegDecoder, FfprobeTool
 
 SETUP_ADVICE = "see docs/local.md and run `revenant doctor`"
@@ -85,6 +86,15 @@ def geometry_weights() -> Path:
     return weights
 
 
+def geometry_problem() -> str | None:
+    """Why depth priors cannot run on this workstation (the optional MoGe-2 install), or None."""
+    try:
+        geometry_weights()
+    except UsageError as exc:
+        return str(exc)
+    return None
+
+
 def doctor(priors: str) -> None:
     for name, tool in (("FFmpeg", FfmpegDecoder()), ("FFprobe", FfprobeTool())):
         if not (version := tool.version()):
@@ -103,7 +113,10 @@ def train(scene_dir: Path, out_ply: Path, settings: dict) -> dict:
 
     mode = settings["prior_mode"]
     prior_info = {"requested": mode, "used": "none"}
-    if mode != "none":
+    problem = geometry_problem() if mode != "none" else None
+    if problem:  # depth priors are the default; without the optional install, train from SfM (as Modal does on failure)
+        prior_info["warning"] = f"Depth priors unavailable ({problem})."
+    elif mode != "none":
         root = scene_dir.parent
         prior_info["depth"] = depth_for_scene(root, geometry_weights())
         if not prior_info["depth"]["fitted_frames"]:
@@ -199,6 +212,11 @@ def local_diff(
                 os.replace(source, dest)
             else:
                 dest.unlink(missing_ok=True)
+        # SOG copies for the web viewer (T19) when splat-transform is installed; a PLY that is not
+        # there loses its old copy.
+        views = view_copies(out_dir, DIFF_SPLATS)
+        if result.get("ok"):
+            result["view_copies"] = views
         atomic_write_json(out_dir / "registration.json", reg)
         atomic_write_json(out_dir / "diff.json", result)
         if meta:
