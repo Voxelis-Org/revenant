@@ -200,6 +200,13 @@ class DiffSettings:
     cluster_voxels: int = 400  # grouping grid: cells along the box's longest side
     join_cells: int = 2  # changed cells this many cells apart (either way) are one group
     min_cluster: int = 1000  # gone Gaussians in a group for it to count (a desk bottle: ~1,600)
+    # T15 (2026-12-01; proposed, unmeasured): a group under min_cluster still counts when it holds
+    # at least min_cluster_floor changed Gaussians AND its 2-98 % box's diagonal is at least
+    # min_region_share of the diff box's diagonal, so a bag or a backpack counts and a dense
+    # speck does not. 0 = off (only min_cluster, the behaviour before). Tune from diff.json
+    # `candidates` (largest_groups with largest_group_extents); the plan proposes 150 and 0.005.
+    min_cluster_floor: int = 0
+    min_region_share: float = 0.005
     join_share: float = 0.02  # a group of min_cluster / 4 this close (share of the box) joins a kept one
     max_thinness: float = 0.15  # second extent under this share of the longest: a sliver, dropped
     box_quantile: float = 0.02  # the box: 2-98 % of both commits' SfM points ...

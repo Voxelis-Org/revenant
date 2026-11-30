@@ -61,13 +61,28 @@ placement and train settings match. `--redo-registration` recomputes both.
    - **Unfilmed**: fewer than 2 views of the other commit judged it.
 3. Gone Gaussians are grouped (400 cells along the box, joined within 2 cells); a group needs
    1,000 of them, then its loosely gone neighbours join so the whole object is marked; slivers
-   are dropped.
-4. **Floaters** (not real, and 8 % in front of their own floater-free render in 3 views and
+   are dropped. Optional physical floor (T15, off by default; tested on CPU): with
+   `min_cluster_floor` set (the plan proposes 150), a smaller group also counts when its
+   2-98 % box diagonal is at least `min_region_share` (0.5 %) of the diff box's diagonal, so a bag
+   counts and a dense speck does not. `diff.json` `candidates` lists, per kind, the eight largest
+   groups (`largest_groups`) with their extents as a share of the box diagonal
+   (`largest_group_extents`) and how many groups the floor admitted (`floor_groups`): tune the
+   two numbers from those on real pairs before turning the floor on.
+4. **Changed appearance** (T16; proposed thresholds, tested on CPU only): newer Gaussians the
+   depth test calls the same are rendered by both commits' floater-free splats from both videos'
+   cameras. Where one lies within 3 % depth of both rendered surfaces, the two colours (5x5 box
+   blur, alpha divided out) are matched by one gain per channel per view (exposure and white
+   balance), then compared as a Lab distance with lightness at half weight. Over 20 in at least 3
+   views and 70 % of the views that compared it: changed appearance, grouped like gone Gaussians.
+   `colour_check=False` turns it off. Counts, regions and candidates are under `appearance` in
+   `diff.json`; this costs two extra renders per view of both videos.
+5. **Floaters** (not real, and 8 % in front of their own floater-free render in 3 views and
    70 % of them) are left out of all three splats shown.
-5. Shown: the newer commit as filmed; **added** parts tinted green (70 %); **removed** parts of
-   the older commit solid red (70 % tint, opacity raised as if drawn twice); **unfilmed** older
-   parts grey.
-6. **No diff** when under 50 % of the judged older surface looks the same. The CLI writes the
+6. Shown: the newer commit as filmed; **added** parts tinted green (70 %); parts of **changed
+   appearance** tinted amber (70 %); **removed** parts of the older commit solid red (70 % tint,
+   opacity raised as if drawn twice); **unfilmed** older parts grey. `diff.ply`'s `change` column
+   holds the label (1 same, 2 added, 3 removed, 4 appearance, 5 unfilmed).
+7. **No diff** when under 50 % of the judged older surface looks the same. The CLI writes the
    reason to `report.json` and exits 1. The local app keeps the two captures accessible.
 
 ## Measured on test2

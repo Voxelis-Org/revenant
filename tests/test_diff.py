@@ -313,3 +313,55 @@ def test_far_points_seen_through_a_window_no_longer_stretch_the_box() -> None:
     assert (hi - lo).max() > 30
     lo, hi = filmed_box([sc], 0.02, 0.1, camera_reach=2.0)
     assert (hi - lo).max() < 10 and np.all(lo <= -1.5) and np.all(hi >= 1.5)
+
+
+# --- cluster size relative to the scene (T15) -----------------------------------------------------
+
+
+def _two_objects() -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """400 changed Gaussians filling a 0.3-unit cube (a bag) and 400 in a 0.02-unit speck, in a
+    10-unit box (diagonal 17.3: the cube spans ~2.6 % of it, the speck ~0.2 %)."""
+    rng = np.random.default_rng(5)
+    bag = rng.uniform([1.0, 1.0, 0.0], [1.3, 1.3, 0.3], size=(400, 3))
+    speck = rng.uniform([-2.0, -2.0, 0.0], [-1.98, -1.98, 0.02], size=(400, 3))
+    xyz = np.concatenate([bag, speck])
+    return xyz, np.ones(len(xyz), bool), np.full(3, -5.0), np.full(3, 5.0)
+
+
+def test_default_cluster_size_is_unchanged() -> None:
+    from pipeline.diff import keep_clusters
+
+    xyz, changed, lo, hi = _two_objects()
+    stats: dict = {}
+    keep, groups = keep_clusters(xyz, changed, np.zeros(len(xyz), bool), lo, hi, DiffSettings(), stats)
+    assert not keep.any() and groups == []  # both under min_cluster 1,000, the floor is off
+    assert stats["largest_groups"] == [400, 400] and stats["floor_groups"] == 0
+    big, small = max(stats["largest_group_extents"]), min(stats["largest_group_extents"])
+    assert 0.015 < big < 0.04 and small < 0.003
+
+
+def test_floor_keeps_a_bag_and_drops_a_speck() -> None:
+    from pipeline.diff import keep_clusters
+
+    xyz, changed, lo, hi = _two_objects()
+    s = DiffSettings(min_cluster_floor=150, min_region_share=0.005)
+    stats: dict = {}
+    keep, groups = keep_clusters(xyz, changed, np.zeros(len(xyz), bool), lo, hi, s, stats)
+    assert keep[:400].all() and not keep[400:].any()
+    assert len(groups) == 1 and groups[0]["gaussians"] == 400 and stats["floor_groups"] == 1
+    # under the floor's count, even a large group stays out
+    keep, _ = keep_clusters(xyz, changed, np.zeros(len(xyz), bool), lo, hi, DiffSettings(min_cluster_floor=500))
+    assert not keep.any()
+    # min_cluster alone still keeps any shape
+    keep, _ = keep_clusters(xyz, changed, np.zeros(len(xyz), bool), lo, hi, DiffSettings(min_cluster=300))
+    assert keep.all()
+
+
+def test_no_candidates_still_reports_stats() -> None:
+    from pipeline.diff import keep_clusters
+
+    xyz, _, lo, hi = _two_objects()
+    stats: dict = {}
+    none = np.zeros(len(xyz), bool)
+    keep, groups = keep_clusters(xyz, none, none, lo, hi, DiffSettings(), stats)
+    assert not keep.any() and groups == [] and stats["candidates"] == 0 and stats["largest_groups"] == []

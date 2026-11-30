@@ -15,8 +15,9 @@ them. Every Gaussian of both splats is judged per camera view, with depth render
    an older Gaussian, added for a newer one. Views where it was hidden say nothing. Fewer than
    `min_other_views` judging views: the other video never filmed it (unfilmed).
 4. Gone Gaussians are grouped on a voxel grid; a group counts with at least `min_cluster` of
-   them, and then its loosely gone neighbours come along so the whole object is marked. Slivers
-   along an edge (a lid a little more open) are dropped.
+   them (or, when `min_cluster_floor` is set, at least that many and a 2-98 % extent of at least
+   `min_region_share` of the box diagonal), and then its loosely gone neighbours come along so
+   the whole object is marked. Slivers along an edge (a lid a little more open) are dropped.
 5. Colour evidence (T16): a newer Gaussian the depth test calls the same is rendered by both
    commits' floater-free splats from both videos' cameras. Where it lies on both rendered
    surfaces, the two colours are compared (per-view gain match for exposure, then a Lab distance).
@@ -435,27 +436,52 @@ def keep_clusters(
 ) -> tuple[np.ndarray, list[dict]]:
     """Groups of changed Gaussians inside the box [lo, hi]. Changed and loosely changed ones are
     grouped together on a grid of `cluster_voxels` cells along the box's longest side; a group
-    counts when it holds at least `min_cluster` changed ones, and then all its members count.
-    Smaller groups (min_cluster / 4) within `join_share` of the box size join a kept one. Slivers
-    (second extent under max_thinness of the longest) are dropped. Returns (kept mask, groups)."""
+    counts when it holds at least `min_cluster` changed ones, or at least `min_cluster_floor`
+    (when set) and a 2-98 % box whose diagonal is `min_region_share` of the box's diagonal; then
+    all its members count. Smaller groups (min_cluster / 4) within `join_share` of the box size
+    join a kept one. Slivers (second extent under max_thinness of the longest) are dropped.
+    Returns (kept mask, groups)."""
     xyz = np.asarray(xyz, dtype=np.float64)
+    changed = np.asarray(changed, dtype=bool)
     size = float((hi - lo).max())
+    diagonal = float(np.linalg.norm(np.asarray(hi, dtype=np.float64) - lo))
     voxel = size / s.cluster_voxels
     keep = np.zeros(len(xyz), bool)
     with np.errstate(invalid="ignore"):
         inside = np.isfinite(xyz).all(axis=1) & ((xyz >= lo) & (xyz <= hi)).all(axis=1)
     members = np.flatnonzero((changed | loose) & inside)
     if len(members) == 0:
+        if stats is not None:
+            stats.update(candidates=0, largest_groups=[], largest_group_extents=[], floor_groups=0)
         return keep, []
     cells = np.floor((xyz[members] - lo) / voxel).astype(np.int64)
     keys, cell_of = np.unique(cells, axis=0, return_inverse=True)
     cell_of = cell_of.reshape(-1)
     per = _components(keys, 2 * s.join_cells + 1)[cell_of]  # dilating each cell by join_cells
     strict = np.bincount(per, weights=changed[members].astype(np.float64), minlength=per.max() + 1)
-    if stats is not None:  # what the grouping saw, to tune min_cluster from real runs
-        stats["candidates"] = int(changed[members].sum())
-        stats["largest_groups"] = [int(v) for v in np.sort(strict)[::-1][:8]]
+    order = np.argsort(per, kind="stable")
+    cuts = np.flatnonzero(np.diff(per[order])) + 1
+    rows_of = {int(per[chunk[0]]): members[chunk] for chunk in np.split(order, cuts)}
+
+    def extent(g: int) -> float:
+        """The group's 2-98 % box diagonal as a share of the box's diagonal."""
+        p = xyz[rows_of[g]]
+        return float(np.linalg.norm(np.percentile(p, 98, axis=0) - np.percentile(p, 2, axis=0)) / max(diagonal, 1e-12))
+
     seeds = np.flatnonzero(strict >= s.min_cluster)
+    floor_seeds = []
+    if s.min_cluster_floor > 0:
+        for g in np.flatnonzero((strict >= s.min_cluster_floor) & (strict < s.min_cluster)).tolist():
+            if extent(g) >= s.min_region_share:
+                floor_seeds.append(g)
+        seeds = np.sort(np.concatenate([seeds, np.asarray(floor_seeds, dtype=seeds.dtype)]))
+    if stats is not None:  # what the grouping saw, to tune min_cluster and the floor from real runs
+        top = np.argsort(strict, kind="stable")[::-1][:8]
+        top = top[strict[top] > 0]
+        stats["candidates"] = int(changed[members].sum())
+        stats["largest_groups"] = [int(strict[g]) for g in top]
+        stats["largest_group_extents"] = [round(extent(int(g)), 5) for g in top]  # share of the box diagonal
+        stats["floor_groups"] = len(floor_seeds)
     small = np.flatnonzero((strict >= max(1, s.min_cluster // 4)) & (strict < s.min_cluster))
     reach = s.join_share * size
     group_of = {int(g): int(g) for g in seeds}
