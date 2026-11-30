@@ -18,11 +18,11 @@ Open the desk demo, then choose **Explore in 3D**. Orbit the desk, use **Walk** 
 ![Desk diff with removed regions highlighted in red](web/demo/assets/desk-diff-redacted.jpg)
 
 
-**Red** marks candidate removals, **green** marks candidate additions, and **grey** marks areas with too little coverage to judge. The November 21 Modal run found three removals, and marks the face-wash box green where it was moved. The full app shows the capture history and evidence for the runs in your local `outputs/` directory, or in `.revenant/outputs/` for a local project. [Run evidence](docs/kiroween-submission.md#desk-run-results) · [Local app](http://127.0.0.1:8780/)
+**Red** marks candidate removals, **green** marks candidate additions, and **grey** marks areas with too little coverage to judge. Diffs made from 2026-12-01 on can also mark **amber**: the same shape with a new colour, such as a swapped poster (thresholds not yet measured). The November 21 Modal run found three removals, and marks the face-wash box green where it was moved. The full app shows the capture history and evidence for the runs in your local `outputs/` directory, or in `.revenant/outputs/` for a local project. [Run evidence](docs/kiroween-submission.md#desk-run-results) · [Local app](http://127.0.0.1:8780/)
 
 ## Compare your own captures
 
-Record two phone videos of the same place, at most 60 seconds each. Keep the scene still during each take. Move the phone slowly and include overlapping views of stable surfaces and the areas you want to compare. Then process them on your own GPU or on Modal. Both backends run the same pipeline, write the same reports, and open in the same web app.
+Record two phone videos of the same place, ideally 30-60 seconds each (60 s is the limit). Clips under 15 s, or that solve fewer than 60 frames, get capture advice: they tend to give blurry, one-sided splats. Keep the scene still during each take. Walk a slow path that circles back over the same area, and include overlapping views of stable surfaces and the areas you want to compare. Then process them on your own GPU or on Modal. Both backends run the same pipeline, write the same reports, and open in the same web app.
 
 ### Local GPU
 

@@ -159,7 +159,8 @@ setting that hurts can be dropped:
       under 15 s and under 60 solved frames; the re-run is a paid batch)*, and report a pass/fail table. Short
       clips should now fail early with clear capture advice rather than produce bad splats: add a
       minimum length or coverage warning (for example under 15 s, or under 60 kept frames).
-- [ ] **T21 Docs.** `docs/reconstruction-notes.md` and `docs/registration-and-diff.md` (new defaults,
+- [ ] **T21 Docs.** *(Defaults and README capture advice done 2026-12-01; the measured numbers wait
+      for T5, T12 and T18.)* `docs/reconstruction-notes.md` and `docs/registration-and-diff.md` (new defaults,
       measured numbers), README capture advice, devlog. Refresh the public demo only if the owner asks.
 
 ## 3. Order if time runs short
