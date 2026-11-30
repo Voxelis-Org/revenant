@@ -93,6 +93,14 @@ Outside an initialized project, `commit`, `diff`, `serve`, and `gui` use Modal b
 accept `--local` for local processing. Explicit `REVENANT_OUTPUTS` selects a data directory
 without project discovery. Pair it with `--local` for processing.
 
+## Optional SOG viewing copies
+
+After cleaning, Revenant writes `splat/clean.sog`, a compressed copy the web app loads instead of
+the PLY, with PlayCanvas's splat-transform (the Modal clean image has it). Locally it is optional:
+install the pinned version with `npm install -g @playcanvas/splat-transform@3.8.0` (Node 22 or
+newer), or point `REVENANT_SPLAT_TRANSFORM` at its binary. Without it, commits and diffs are
+unchanged and the app loads the PLYs.
+
 ## Optional depth and wall priors
 
 Depth priors are the default prior mode (2026-12-01). Without this install, a local commit

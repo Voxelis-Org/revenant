@@ -348,3 +348,22 @@
   color: var(--rv-dim);
   pointer-events: none;
 }
+
+/* The switch between a splat's SOG viewing copy and its full PLY (viewer.js renderQualitySwitch). */
+.rv-quality-toggle {
+  margin-top: 6px;
+  padding: 5px 10px;
+  background: var(--rv-well);
+  border: 1px solid var(--rv-line-strong);
+  border-radius: 6px;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.rv-quality-toggle:hover {
+  background: var(--rv-hover);
+}
+.rv-quality-toggle:focus-visible {
+  outline: 2px solid var(--rv-accent);
+  outline-offset: 2px;
+}

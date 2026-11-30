@@ -37,7 +37,11 @@ from infra.modal.pins import (  # noqa: E402
     COLMAP_TAG,
     GSPLAT_SDIST_SHA256,
     GSPLAT_VERSION,
+    NODE_SHA256,
+    NODE_VERSION,
     PYTHON,
+    SPLAT_TRANSFORM_DIR,
+    SPLAT_TRANSFORM_VERSION,
     TRAIN_REQUIREMENTS,
     VOLUME_MOUNT,
     VOLUME_NAME,
@@ -70,9 +74,25 @@ train_base_image = (
 )
 train_image = train_base_image.add_local_python_source("pipeline", "infra")
 
-# Clean and check need numpy, scipy and Pillow only: a small CPU image, versions as in pyproject.toml.
+# Clean and check need numpy, scipy and Pillow: a small CPU image, versions as in pyproject.toml.
+# Node and splat-transform (pins.NODE_*, SPLAT_TRANSFORM_*) make the SOG viewing copy after
+# cleaning (T19); the build fails if either does not report its pinned version, never a job.
+_NODE_DIR = f"/opt/node-v{NODE_VERSION}-linux-x64"
 post_image = (
     modal.Image.debian_slim(python_version=PYTHON)
+    .apt_install("curl", "ca-certificates", "xz-utils")
+    .run_commands(
+        f"curl -fsSL -o /tmp/node.tar.xz https://nodejs.org/dist/v{NODE_VERSION}/node-v{NODE_VERSION}-linux-x64.tar.xz",
+        f"echo '{NODE_SHA256}  /tmp/node.tar.xz' | sha256sum -c -",
+        "tar -xJf /tmp/node.tar.xz -C /opt && rm /tmp/node.tar.xz",
+        f"ln -s {_NODE_DIR}/bin/node /usr/local/bin/node && ln -s {_NODE_DIR}/bin/npm /usr/local/bin/npm",
+        f'test "$(node --version)" = v{NODE_VERSION}',
+    )
+    .add_local_dir(str(_REPO / SPLAT_TRANSFORM_DIR), "/opt/splat-transform", copy=True)
+    .run_commands(
+        "cd /opt/splat-transform && npm ci --ignore-scripts --no-audit --no-fund",
+        f"/opt/splat-transform/node_modules/.bin/splat-transform --version | grep -F 'v{SPLAT_TRANSFORM_VERSION} '",
+    )
     .pip_install("numpy==2.2.6", "scipy==1.15.3", "pillow==12.3.0")
     .add_local_python_source("pipeline", "infra")
 )
@@ -334,3 +354,16 @@ def diff_step(older: str, older_run: str, newer: str, job_id: str) -> dict:
     result = compare(old_dir, job_dir / "placed", job_dir)
     runs_volume.commit()
     return result
+
+
+@app.function(image=post_image, volumes={VOLUME_MOUNT: runs_volume}, timeout=1800, retries=0, cpu=4.0, memory=16384)
+def diff_view_copies(newer: str, job_id: str) -> dict:
+    """SOG viewing copies (pipeline/splat_view.py, T19) of the diff's diff.ply, newer_aligned.ply
+    and older_shown.ply in the job folder, next to them; {name: report}. Best effort."""
+    from pipeline.splat_view import view_copies
+
+    job_dir = Path(VOLUME_MOUNT) / volume_run_dir(newer, job_id)
+    runs_volume.reload()
+    out = view_copies(job_dir, ("diff.ply", "newer_aligned.ply", "older_shown.ply"))
+    runs_volume.commit()
+    return out

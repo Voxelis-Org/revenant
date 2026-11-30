@@ -32,6 +32,7 @@ from pipeline.reports import (
 )
 from pipeline.settings import Settings, settings_dict
 from pipeline.splat_check import check_error, check_splat
+from pipeline.splat_view import view_copy_report
 from pipeline.tools import KDTreeFactory, scipy_kdtree
 
 EXIT_OK = 0
@@ -69,6 +70,8 @@ def _run_clean(paths: RunPaths, settings: Settings, factory: KDTreeFactory, repo
     report.memory_budget_bytes = s.memory_budget_bytes
     counts = clean_splat(paths.trained, paths.clean, s, factory, scene_dir=paths.scene)
     report.counts.update(dataclasses.asdict(counts))
+    # The web viewer's SOG copy (T19), best effort: never fails the clean step.
+    report.counts["view_copy"] = view_copy_report(paths.clean)
 
 
 def _run_check(paths: RunPaths, settings: Settings, factory: KDTreeFactory, report: StepReport) -> None:

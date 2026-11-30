@@ -302,7 +302,13 @@ class _Run:
         self.report.run_ids = [*self.report.run_ids, run_id]
         self.write_report()  # the run id is recorded before the upload (10.6)
         # Stale results of an earlier run go first, so a failed train leaves no trained.ply (11.8).
-        for stale in (paths.trained, paths.clean, *(paths.step_report(s) for s in ("train", "clean", "check"))):
+        stale_files = (
+            paths.trained,
+            paths.clean,
+            paths.clean_view,
+            *(paths.step_report(s) for s in ("train", "clean", "check")),
+        )
+        for stale in stale_files:
             inside(paths.root, stale).unlink(missing_ok=True)
 
         self.train_step(run_id)

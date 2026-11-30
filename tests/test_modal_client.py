@@ -265,3 +265,28 @@ def test_diff_withholds_comparison_if_it_cannot_match_the_base_geometry(
     assert result["diff"]["ok"] is False
     assert "No supported wall patches" in result["diff"]["reason"]
     assert not (output / "placed.json").exists()
+
+
+def test_clean_downloads_the_viewing_copy_only_when_its_hash_matches(
+    stubs: types.SimpleNamespace, tmp_path: Path
+) -> None:
+    """T19: after a clean on Modal, splat/clean.sog comes down next to clean.ply, checked by SHA-256."""
+    import hashlib
+
+    from infra.modal.client import ModalChildRunner
+
+    sog = b"PK sog bytes"
+    stubs.volume.files[f"{REMOTE}/splat/clean.ply"] = [b"ply bytes"]
+    stubs.volume.files[f"{REMOTE}/splat/clean.sog"] = [sog]
+    root = tmp_path / COMMIT
+
+    def runner_with(view: dict) -> ModalChildRunner:
+        stubs.module.child_step = StubFunction({"exit_code": 0, "report": {"counts": {"view_copy": view}}})
+        return ModalChildRunner(stubs.module, COMMIT, RUN_ID)
+
+    assert runner_with({"sha256": hashlib.sha256(sog).hexdigest()}).run("clean", root, False) == 0
+    assert (root / "splat" / "clean.sog").read_bytes() == sog
+    assert runner_with({"sha256": "0" * 64}).run("clean", root, False) == 0
+    assert not (root / "splat" / "clean.sog").exists()  # a mismatch is dropped, the commit goes on
+    assert runner_with({"skipped": "splat-transform not installed"}).run("clean", root, False) == 0
+    assert not (root / "splat" / "clean.sog").exists() and (root / "splat" / "clean.ply").is_file()

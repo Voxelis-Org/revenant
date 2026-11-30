@@ -33,6 +33,7 @@ class RunPaths:
     splat: Path
     trained: Path
     clean: Path
+    clean_view: Path  # splat/clean.sog, the viewing copy (pipeline/splat_view.py); may be absent
     reports: Path
     report: Path
 
@@ -72,6 +73,7 @@ def run_paths(outputs_root: Path, commit_name: str) -> RunPaths:
         splat=splat,
         trained=splat / "trained.ply",
         clean=splat / "clean.ply",
+        clean_view=splat / "clean.sog",
         reports=reports,
         report=root / "report.json",
     )

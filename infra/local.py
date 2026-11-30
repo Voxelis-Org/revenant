@@ -17,6 +17,7 @@ from pipeline.errors import UsageError
 from pipeline.fsutil import atomic_write_bytes, atomic_write_json, reset_dir, sha256_file
 from pipeline.paths import run_paths
 from pipeline.settings import CameraSettings, TrainSettings, settings_dict
+from pipeline.splat_view import view_copies
 from pipeline.tools import ColmapCli, FfmpegDecoder, FfprobeTool
 
 SETUP_ADVICE = "see docs/local.md and run `revenant doctor`"
@@ -211,6 +212,11 @@ def local_diff(
                 os.replace(source, dest)
             else:
                 dest.unlink(missing_ok=True)
+        # SOG copies for the web viewer (T19) when splat-transform is installed; a PLY that is not
+        # there loses its old copy.
+        views = view_copies(out_dir, DIFF_SPLATS)
+        if result.get("ok"):
+            result["view_copies"] = views
         atomic_write_json(out_dir / "registration.json", reg)
         atomic_write_json(out_dir / "diff.json", result)
         if meta:

@@ -2,6 +2,8 @@
 // diff between two commits (Diff / Older / Newer tabs, legend, regions, alignment). The shell owns
 // routing and layout: it hands a viewer an empty stage and panel and calls the disposer it gets
 // back before it shows anything else. Ported from scripts/viewer.html (the developer preview).
+// Splats are drawn with Spark 2.4 (sparkjs.dev), which reads the PLYs and their SOG viewing
+// copies (pipeline/splat_view.py, T19); it replaced GaussianSplats3D 0.4.7, which reads no SOG.
 
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -293,17 +295,12 @@ async function showSolve(s, sparse) {
 // --- Gaussian splats -----------------------------------------------------------------------------
 
 /**
- * Why a splat download failed, in words: GET the URL again and stop at the headers (the body is
- * aborted, so a 200 MB file is not fetched twice). GaussianSplats3D replaces the HTTP error with
- * "Could not load file", so this is the only place the status and the API's message come from.
+ * Fetch a splat file with progress. Resolves to its bytes; rejects with an Error whose message
+ * says why in words (the HTTP status and the API's own message when it sent one).
  */
-async function whyDownloadFailed(url, signal) {
-  const probe = new AbortController();
-  const stop = () => probe.abort();
-  signal.addEventListener("abort", stop, { once: true });
-  try {
-    const res = await fetch(url, { signal: probe.signal });
-    if (res.ok) return "the file downloaded but could not be read as a splat PLY";
+async function fetchSplat(url, signal, onProgress) {
+  const res = await fetch(url, { signal });
+  if (!res.ok) {
     let message = `${res.status} ${res.statusText}`;
     try {
       const body = await res.json();
@@ -311,128 +308,212 @@ async function whyDownloadFailed(url, signal) {
     } catch {
       // not JSON: keep the status line
     }
-    return message;
-  } catch (e) {
-    return `the server did not answer (${readable(e)})`;
-  } finally {
-    signal.removeEventListener("abort", stop);
-    probe.abort();
+    throw new Error(message);
   }
+  const total = Number(res.headers.get("Content-Length")) || 0;
+  if (!res.body || !total) return new Uint8Array(await res.arrayBuffer());
+  const bytes = new Uint8Array(total);
+  const reader = res.body.getReader();
+  let got = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (got + value.length > total) throw new Error("the server sent more bytes than it announced");
+    bytes.set(value, got);
+    got += value.length;
+    onProgress(got / total);
+  }
+  if (got !== total) throw new Error(`the download stopped after ${got} of ${total} bytes`);
+  return bytes;
 }
 
 /**
- * Load one PLY into a new GaussianSplats3D viewer inside the stage, after the previous view is
- * released (two 200 MB scenes never sit in memory together). `cam` is {p, look, span}.
+ * The file to draw for one splat: its SOG viewing copy (pipeline/splat_view.py: quantised, base
+ * colours only, many times smaller) unless the viewer asked for full PLYs, else the PLY itself.
  */
-async function showSplat(s, { url, file, label, cam, home = cam, bytes }) {
+function splatSource(s, item) {
+  return item.sog && !s.fullPly ? { ...item, url: item.sog.url, file: item.sog.file, bytes: item.sog.bytes, copy: true } : item;
+}
+
+/**
+ * Draw one splat with Spark (sparkjs.dev, three.js) inside the stage, after the previous view is
+ * released (two 200 MB scenes never sit in memory together). `item` is {url, file, label, bytes,
+ * sog?: {url, file}}; with `sog` the viewing copy loads first, and the PLY when the copy fails.
+ * `cam` is {p, look, span, up}. Spark reads both PLY (spherical harmonics up to degree 3) and SOG.
+ */
+async function showSplat(s, item) {
+  const { cam, home = cam } = item;
+  const first = splatSource(s, item);
   const token = ++s.token;
   setMsg(s, null);
-  const size = typeof bytes === "number" ? `, ${(bytes / 1e6).toFixed(0)} MB` : "";
-  setHud(s, `loading ${label} (${file}${size}) …`);
   await dropView(s);
   if (!s.live(token)) return;
-  let GS;
+  let Spark;
   try {
-    GS = await import("@mkkellogg/gaussian-splats-3d");
+    Spark = await import("@sparkjsdev/spark");
   } catch (e) {
     if (!s.live(token)) return;
-    setMsg(s, `Could not load the splat viewer library from cdn.jsdelivr.net: ${readable(e)}`, { error: true });
-    setHud(s, `${label} not shown`);
+    setMsg(s, `Could not load the splat viewer library (Spark) from cdn.jsdelivr.net: ${readable(e)}`, { error: true });
+    setHud(s, `${item.label} not shown`);
     return;
   }
   if (!s.live(token)) return;
 
-  // GaussianSplats3D 0.4.7 ends dispose() with document.body.removeChild(rootElement), which throws
-  // for a root inside the page. Everything it owns is freed before that line, so release() below
-  // swallows that error; the host element is ours and removed by detach().
   const host = document.createElement("div");
   host.className = "rv-canvas";
   s.viewEl.appendChild(host);
-  let viewer;
+  let renderer;
   try {
-    viewer = new GS.Viewer({
-      rootElement: host,
-      cameraUp: home.up || [0, -1, 0],
-      initialCameraPosition: cam.p,
-      initialCameraLookAt: cam.look,
-      sharedMemoryForWorkers: false,
-      gpuAcceleratedSort: false,
-      // The viewer's default (0) drops the view-dependent colour the splats are trained with
-      // (SH degree 3); 2 is the most this viewer draws.
-      sphericalHarmonicsDegree: 2,
-      ignoreDevicePixelRatio: matchMedia("(pointer: coarse)").matches,
-    });
+    renderer = new THREE.WebGLRenderer({ antialias: false });
   } catch (e) {
     host.remove();
-    setMsg(s, `Could not start WebGL to draw ${label}: ${readable(e)}`, { error: true });
-    setHud(s, `${label} not shown`);
+    setMsg(s, `Could not start WebGL to draw ${item.label}: ${readable(e)}`, { error: true });
+    setHud(s, `${item.label} not shown`);
     return;
   }
-  // Revenant owns keyboard navigation. The renderer's default shortcuts listen on the window.
-  if (typeof viewer.keyDownListener === "function") window.removeEventListener("keydown", viewer.keyDownListener);
-  let processing = false;
-  let loading = null;
+  renderer.setPixelRatio(matchMedia("(pointer: coarse)").matches ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+  host.appendChild(renderer.domElement);
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x000000);
+  const camera = new THREE.PerspectiveCamera(50, 1, 0.01, 1000);
+  camera.up.fromArray(home.up || [0, -1, 0]); // COLMAP frames: picture-up is -y unless the solve says otherwise
+  camera.position.fromArray(cam.p);
+  const controls = new OrbitControls(camera, renderer.domElement);
+  controls.target.fromArray(cam.look);
+  controls.update();
+  const spark = new Spark.SparkRenderer({ renderer });
+  scene.add(spark);
+  const resize = () => {
+    const w = host.clientWidth || 1;
+    const h = host.clientHeight || 1;
+    renderer.setSize(w, h);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+  };
+  const observer = new ResizeObserver(resize);
+  observer.observe(host);
+  resize();
+  const abort = new AbortController();
+  const stop = () => abort.abort();
+  s.signal.addEventListener("abort", stop, { once: true });
+  let mesh = null;
   const view = {
-    get camera() {
-      return viewer.camera;
-    },
-    get controls() {
-      return viewer.controls;
-    },
+    camera,
+    controls,
     detach() {
-      viewer.stop();
+      abort.abort();
+      s.signal.removeEventListener("abort", stop);
+      renderer.setAnimationLoop(null);
+      observer.disconnect();
+      controls.dispose();
       host.remove();
     },
     async release() {
-      // A scene that finished downloading is being built in a worker; disposing under it throws
-      // inside the library, so let the build finish first. A download in progress is aborted.
-      if (processing && loading) await loading.catch(() => {});
-      const renderer = viewer.renderer;
-      try {
-        await viewer.dispose();
-      } catch {
-        // see the note above: the root element is not a child of <body>
+      for (const o of [mesh, spark]) {
+        try {
+          if (o && typeof o.dispose === "function") o.dispose();
+        } catch {
+          // freed already
+        }
       }
+      renderer.dispose();
       try {
-        if (renderer) renderer.forceContextLoss();
+        renderer.forceContextLoss();
       } catch {
         // the context is gone already
       }
     },
   };
   s.view = view;
-  let shown = -1;
-  const PROCESSING = GS.LoaderStatus ? GS.LoaderStatus.Processing : 1;
-  const onProgress = (percent, _label, status) => {
-    if (!s.live(token)) return;
-    if (status === PROCESSING) {
-      if (!processing) setHud(s, `processing ${label} …`);
-      processing = true;
+  const alive = () => s.live(token) && s.view === view;
+
+  const load = async (src) => {
+    const size = typeof src.bytes === "number" ? `, ${(src.bytes / 1e6).toFixed(0)} MB` : "";
+    let shown = -1;
+    setHud(s, `loading ${src.label} (${src.file}${size}) …`);
+    const bytes = await fetchSplat(src.url, abort.signal, (share) => {
+      const whole = Math.floor(100 * share);
+      if (whole === shown || !alive()) return;
+      shown = whole;
+      setHud(s, `loading ${src.label} (${src.file}${size}) … ${whole} %`);
+    });
+    if (!alive()) return null;
+    setHud(s, `processing ${src.label} …`);
+    const made = new Spark.SplatMesh({ fileBytes: bytes, fileName: src.file });
+    try {
+      await made.initialized;
+    } catch (e) {
+      made.dispose();
+      throw new Error(`the file downloaded but could not be read as a splat (${readable(e)})`);
+    }
+    if (!alive()) {
+      made.dispose();
+      return null;
+    }
+    return made;
+  };
+
+  let used = first;
+  try {
+    mesh = await load(first);
+  } catch (e) {
+    if (!alive() || abort.signal.aborted) return; // a tab switch or the disposer
+    console.warn(`viewer: ${first.file}`, e);
+    if (first.copy) {
+      used = { ...item, copy: false }; // the viewing copy failed: the PLY is still there
+      try {
+        mesh = await load(used);
+      } catch (e2) {
+        if (!alive() || abort.signal.aborted) return;
+        dropView(s);
+        setMsg(s, `Could not load ${first.file} (${readable(e)}) or ${used.file}: ${readable(e2)}.`, { error: true });
+        setHud(s, `${item.label} not shown`);
+        return;
+      }
+    } else {
+      dropView(s);
+      setMsg(s, `Could not load ${first.file}: ${readable(e)}.`, { error: true });
+      setHud(s, `${item.label} not shown`);
       return;
     }
-    const whole = typeof percent === "number" ? Math.floor(percent) : null;
-    if (whole === shown) return;
-    shown = whole;
-    setHud(s, `loading ${label} (${file}${size}) … ${whole == null ? "" : whole + " %"}`);
-  };
-  try {
-    loading = viewer.addSplatScene(url, { format: GS.SceneFormat.Ply, showLoadingUI: true, progressiveLoad: false, onProgress });
-    await loading;
-  } catch (e) {
-    if (!s.live(token) || s.view !== view) return; // aborted by a tab switch or the disposer
-    const why = await whyDownloadFailed(url, s.signal);
-    if (!s.live(token) || s.view !== view) return;
-    dropView(s);
-    setMsg(s, `Could not load ${file}: ${why}.`, { error: true });
-    setHud(s, `${label} not shown`);
-    console.warn(`viewer: ${file}`, e);
+  }
+  if (!mesh || !alive()) return;
+  scene.add(mesh);
+  renderer.setAnimationLoop(() => {
+    controls.update();
+    renderer.render(scene, camera);
+  });
+  s.nav.setView({ camera, controls, speed: 0.25 * (home.span || 1) }, home);
+  setHud(s, used.copy ? `${item.label} · viewing copy (${used.file}, base colours)` : item.label);
+  renderQualitySwitch(s, Boolean(item.sog));
+}
+
+/**
+ * A panel switch between the SOG viewing copies and the full PLYs (view-dependent colour), shown
+ * once a splat with a copy is on screen; it redraws the current view in the other quality.
+ */
+function renderQualitySwitch(s, hasCopy) {
+  if (s.disposed) return;
+  let box = s.panelEl.querySelector(".rv-quality");
+  if (!hasCopy) {
+    if (box) box.hidden = true;
     return;
   }
-  if (!s.live(token) || s.view !== view) return;
-  processing = false;
-  viewer.start();
-  s.nav.setView({ camera: view.camera, controls: view.controls, speed: 0.25 * (home.span || 1) }, home);
-  setHud(s, label);
+  if (!box) {
+    box = document.createElement("section");
+    box.className = "rv-sec rv-quality";
+    s.panelEl.prepend(box);
+  }
+  box.hidden = false;
+  box.innerHTML = `<h3 class="rv-h">3D file</h3><div class="rv-note">${
+    s.fullPly
+      ? "Showing the full PLY (view-dependent colour; a large download)."
+      : "Showing the compressed viewing copy (.sog, base colours only)."
+  }</div><button type="button" class="rv-quality-toggle">${s.fullPly ? "Show the viewing copy" : "Show the full PLY"}</button>`;
+  box.querySelector("button").addEventListener("click", () => {
+    s.fullPly = !s.fullPly;
+    if (s.redraw) s.redraw();
+  });
 }
 
 // --- panel pieces --------------------------------------------------------------------------------
@@ -556,13 +637,17 @@ async function runCommit(s, commit) {
   const artifact = report.artifact || {};
   const hasSplat = summary ? Boolean(summary.has_splat) : artifact.path === "splat/clean.ply";
   if (hasSplat) {
-    await showSplat(s, {
+    const hasView = summary ? Boolean(summary.has_view) : Boolean(report.has_view);
+    const item = {
       url: commitFile(commit, "splat/clean.ply"),
       file: "clean.ply",
       label: "trained splat",
       cam: firstCamera(sparse) || FALLBACK_CAMERA,
       bytes: artifact.size_bytes,
-    });
+      sog: hasView ? { url: commitFile(commit, "splat/clean.sog"), file: "clean.sog" } : null,
+    };
+    s.redraw = () => showSplat(s, item);
+    await showSplat(s, item);
   } else if (sparse && firstCamera(sparse)) {
     await showSolve(s, sparse);
   } else {
@@ -682,14 +767,32 @@ async function runDiff(s, older, newer) {
   let camFrom;
   if (isDiff) {
     camFrom = older; // diff.ply and both shown copies are in the older commit's frame
+    const copies = new Set(Array.isArray(r.view_files) ? r.view_files : []);
+    const sog = (ply) => {
+      const name = ply.replace(/\.ply$/, ".sog");
+      return copies.has(name) ? { url: diffFile(older, newer, name), file: name } : null;
+    };
     views = [
-      { tab: "Diff", file: "diff.ply", url: diffFile(older, newer, "diff.ply"), label: "diff (in the older commit's frame)" },
-      { tab: `Older: ${older}`, file: "older_shown.ply", url: diffFile(older, newer, "older_shown.ply"), label: `${older} (older)` },
+      {
+        tab: "Diff",
+        file: "diff.ply",
+        url: diffFile(older, newer, "diff.ply"),
+        label: "diff (in the older commit's frame)",
+        sog: sog("diff.ply"),
+      },
+      {
+        tab: `Older: ${older}`,
+        file: "older_shown.ply",
+        url: diffFile(older, newer, "older_shown.ply"),
+        label: `${older} (older)`,
+        sog: sog("older_shown.ply"),
+      },
       {
         tab: `Newer: ${newer}`,
         file: "newer_aligned.ply",
         url: diffFile(older, newer, "newer_aligned.ply"),
         label: `${newer} (newer, in the older frame)`,
+        sog: sog("newer_aligned.ply"),
       },
     ];
   } else {
@@ -705,6 +808,7 @@ async function runDiff(s, older, newer) {
         file: "clean.ply",
         url: commitFile(newer, "splat/clean.ply"),
         label: `${newer} (its own splat; no diff)`,
+        sog: newerSummary && newerSummary.has_view ? { url: commitFile(newer, "splat/clean.sog"), file: "clean.sog" } : null,
       },
     ];
   }
@@ -732,6 +836,11 @@ async function runDiff(s, older, newer) {
     showSplat(s, { ...views[i], cam, home: start }).catch((e) => {
       if (!s.disposed) setMsg(s, `Could not show ${views[i].file}: ${readable(e)}`, { error: true });
     });
+  };
+  s.redraw = () => {
+    const i = active;
+    active = -1; // open() skips the active tab unless its view failed
+    open(i);
   };
   s.tabsEl.innerHTML = views
     .map((v, i) => `<button type="button" role="tab" data-i="${i}" title="${esc(v.file)}">${esc(v.tab)}</button>`)

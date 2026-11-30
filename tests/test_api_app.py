@@ -1164,3 +1164,13 @@ def test_serve_on_a_busy_port_touches_no_job(root: Path, capsys: pytest.CaptureF
         first.server_close()
     assert f"cannot listen on 127.0.0.1:{port}" in capsys.readouterr().err
     assert json.loads((root / "_jobs" / f"{record['id']}.json").read_text())["state"] == "running"
+
+
+def test_the_sog_viewing_copy_is_served_as_a_zip(app, root: Path) -> None:
+    """T19: splat/clean.sog (pipeline/splat_view.py) goes out like the PLY, as application/zip."""
+    make_commit(root, "a", splat=b"ply\n")
+    (root / "a" / "splat" / "clean.sog").write_bytes(b"PK\x03\x04sog")
+    r = call(app, path="/api/v1/commits/a/files/splat/clean.sog")
+    assert r.status == 200 and r.body == b"PK\x03\x04sog"
+    assert dict(r.headers)["Content-Type"] == "application/zip"
+    assert call(app, path="/api/v1/commits/a/files/splat/clean.zip").status == 404

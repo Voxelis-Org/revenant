@@ -51,13 +51,13 @@ adopted into a place.
 | PUT `/places/<place>/commits/<commit>` | raw video bytes. `diff=0` skips the follow-up. Optional `priors` accepts `none`, `depth` (the default since 2026-12-01) or `walls`. | 202 `{"commit": commit_summary, "job": job}` |
 | DELETE `/places/<place>/commits/<commit>` | | 200 place_detail (manifest only; outputs stay) |
 | GET `/commits` | | `{"commits": [commit_summary]}` |
-| GET `/commits/<commit>` | | the Report with step seconds, `loss_log`, `dropped_names`, `has_splat`, capture coverage and training `geometry` when available |
+| GET `/commits/<commit>` | | the Report with step seconds, `loss_log`, `dropped_names`, `has_splat`, `has_view` (a `splat/clean.sog` viewing copy not older than the PLY), capture coverage and training `geometry` when available |
 | GET `/commits/<commit>/sparse` | | camera solve as JSON (points capped at 60,000), with centres and forward and picture-up vectors in sorted frame order |
-| GET `/commits/<commit>/files/<path>` | | `splat/clean.ply`, `scene/images/<img>`, `frames/<img>`, `reports/<step>.json` |
+| GET `/commits/<commit>/files/<path>` | | `splat/clean.ply`, `splat/clean.sog` (`application/zip`), `scene/images/<img>`, `frames/<img>`, `reports/<step>.json` |
 | GET `/diffs` | | `{"diffs": [diff_summary]}` |
 | POST `/diffs` | `{"older": str, "newer": str}` (both completed) | 202 job |
 | GET `/diffs/<older>/<newer>` | | the diff's report.json with `views` containing the published check sheet filenames |
-| GET `/diffs/<older>/<newer>/files/<name>` | | `diff.ply`, `newer_aligned.ply`, `older_shown.ply`, `views/<n>.png` |
+| GET `/diffs/<older>/<newer>/files/<name>` | | `diff.ply`, `newer_aligned.ply`, `older_shown.ply`, their `.sog` viewing copies (listed in the diff report's `view_files` when not older than their PLY), `views/<n>.png` |
 | GET `/jobs` | | `{"jobs": [job]}`, newest first (50) |
 | GET `/jobs/<job_id>` | | job plus `"log_tail"` (last 8 KiB of the log) |
 
@@ -130,7 +130,7 @@ an ETag avoids that and still skips the download.
 - **place_detail**: `{"place", "created_at", "base", "commits": [commit_summary + "job"],
   "diffs": [diff_summary of every existing diff between two of its commits, older first]}`
 - **commit_summary**: `{"name", "place": str|null, "status": Report status or "pending",
-  "has_splat", "run_id", "started_at", "finished_at", "cleaned_gaussians", "video_name",
+  "has_splat", "has_view", "run_id", "started_at", "finished_at", "cleaned_gaussians", "video_name",
   "failure"}` (missing Report fields are null)
 - **diff_summary**: `{"older", "newer", "status": "diff"|"no_diff", "reason", "seconds",
   "has_ply", "counts": {"added", "removed", "unfilmed", "same_share", "region_counts"}}`

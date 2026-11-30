@@ -153,8 +153,11 @@ setting that hurts can be dropped:
 
 ### Day 4 — buffer, viewer, write-up
 
-- [ ] **T19 `.sog` viewing copy.** Port omnisplat `splat_view.py` (splat-transform) so each commit
+- [x] **T19 `.sog` viewing copy.** Port omnisplat `splat_view.py` (splat-transform) so each commit
       also gets `clean.sog` for the web viewer, so the browser doesn't have to load a 200 MB PLY.
+      *(Built 2026-12-01: clean step and diff copies, Node 24.21.0 + splat-transform 3.8.0 pinned by
+      lockfile in the clean image (not built yet), the app's viewer moved to Spark 2.4.0, which reads
+      SOG. Converter run locally on a synthetic PLY; the viewer change is not yet tried in a browser.)*
 - [ ] **T20 Run the SceneDiff set again as a stress test only** *(code part done 2026-12-01: advice
       under 15 s and under 60 solved frames; the re-run is a paid batch)*, and report a pass/fail table. Short
       clips should now fail early with clear capture advice rather than produce bad splats: add a
