@@ -1,6 +1,6 @@
 # Web app (build order step 4)
 
-Run `revenant gui` in a [local project](local.md) to open it in your browser, or run `uv run revenant serve` and open the [local app](http://127.0.0.1:8780/) or the [demo](http://127.0.0.1:8780/demo/index.html), which is also live at [revenant.voxelis.in](https://revenant.voxelis.in/) (`scripts/deploy_demo.sh`). The 3D views need WebGL and access to the pinned renderer on jsDelivr. [HTTP API](api.md)
+Run `revenant gui` in a [local project](local.md) to open it in your browser, or run `uv run revenant serve` and open the [local app](http://127.0.0.1:8780/) or the [demo](http://127.0.0.1:8780/demo/index.html), which is also live at [revenant.voxelis.in](https://revenant.voxelis.in/). The 3D views need WebGL and access to the pinned renderer on jsDelivr. [HTTP API](api.md) · [Demo deployment](demo-deployment.md)
 
 ## Pages
 
