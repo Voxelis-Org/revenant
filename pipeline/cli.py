@@ -17,7 +17,7 @@ from pipeline.paths import COMMIT_NAME, NAME_JOIN, diff_dir, outputs_root, run_p
 from pipeline.project import OUTPUTS_ENV, Project, find_project, init_project
 from pipeline.reports import read_report
 from pipeline.run import FolderState, RunRequest, folder_state, run_commit
-from pipeline.settings import PRIOR_MODES, Settings, TrainSettings
+from pipeline.settings import PRIOR_MODES, Settings, TrainSettings, parse_train_options
 from pipeline.spend_gate import ENV_VAR, approved
 from pipeline.tools import ColmapCli, FfmpegDecoder, FfprobeTool, ModalTool, SubprocessChildRunner, Tools
 
@@ -39,6 +39,13 @@ def build_parser() -> argparse.ArgumentParser:
     commit.add_argument("--name", required=True, help=f"the Commit_Name, matching {COMMIT_NAME.pattern}")
     commit.add_argument("--until", choices=["cameras"], help="stop after the cameras step (no training)")
     commit.add_argument("--priors", choices=PRIOR_MODES, default="none", help="optional depth or wall-refined geometry")
+    commit.add_argument(
+        "--train-option",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="override one training setting, e.g. exposure_lr=0 or holdout_every=8 (repeatable)",
+    )
     diff = sub.add_parser("diff", help="what changed between two completed commits")
     diff.add_argument("older", help="the older commit's name")
     diff.add_argument("newer", help="the newer commit's name")
@@ -201,7 +208,12 @@ def _commit(args: argparse.Namespace, root: Path, project: Project | None, *, lo
         if code is not None:
             return code
     req = RunRequest(video=video, video_arg=args.video, commit_name=args.name, until=args.until, local=local)
-    settings = Settings(train=TrainSettings(prior_mode=args.priors))
+    try:
+        options = parse_train_options(args.train_option)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_USAGE
+    settings = Settings(train=TrainSettings(prior_mode=args.priors, **options))
     tools = real_tools()
     with _local_lock(root, local), _local_lock(root, local, f"commit-{args.name}"):
         if project:
@@ -387,6 +399,14 @@ def _compare(
         f"added: {c['added']}, removed: {c['removed']}, unfilmed: {c['unfilmed']}, "
         f"regions: {c['region_counts']}, same surface {c['same_share']:.0%}"
     )
+    if c.get("alignment_uncertain"):
+        fine = c.get("fine_alignment", {})
+        moved = sum(v * v for v in fine.get("shift", [0, 0, 0])) ** 0.5
+        print(
+            "warning: the two commits did not line up well (fine alignment moved the newer one "
+            f"{moved:.3g} units, {fine.get('turn_deg', 0):.1f} degrees); "
+            "changes may be missed or invented. Film both videos along the same path."
+        )
     print(f"report: {(out_dir / 'report.json').absolute()}")
     return 0
 

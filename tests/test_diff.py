@@ -189,3 +189,41 @@ def test_move_rigid_moves_positions_and_orientations(seed: int) -> None:
     moved = move_rigid(g, r, np.array([1.0, 2.0, 3.0]))
     assert np.allclose(moved.positions, g.positions @ r.T + [1, 2, 3], atol=1e-5)
     assert np.allclose(quat_to_rotation(moved.rotations), r @ quat_to_rotation(g.rotations), atol=1e-5)
+
+
+# --- the camera-clipped box (2026-12-01) ----------------------------------------------------------
+
+
+def _box_scene(points: np.ndarray, centres: np.ndarray) -> TrainingScene:
+    w2c = np.repeat(np.eye(4)[None], len(centres), axis=0)
+    w2c[:, :3, 3] = -centres  # identity rotation: centre = -t
+    return TrainingScene(
+        names=tuple(f"{i:06d}.jpg" for i in range(len(centres))),
+        image_paths=tuple(),
+        sizes=np.full((len(centres), 2), 64),
+        K=np.repeat(np.eye(3)[None], len(centres), axis=0),
+        world_to_cam=w2c,
+        points_xyz=points,
+        points_rgb=np.zeros((len(points), 3), np.uint8),
+    )
+
+
+def test_camera_centres_invert_the_pose() -> None:
+    from pipeline.diff import camera_centres
+
+    sc = _box_scene(np.zeros((10, 3)), np.array([[1.0, 2.0, 3.0], [0.0, 0.0, 0.0]]))
+    np.testing.assert_allclose(camera_centres(sc), [[1.0, 2.0, 3.0], [0.0, 0.0, 0.0]])
+
+
+def test_far_points_seen_through_a_window_no_longer_stretch_the_box() -> None:
+    from pipeline.diff import filmed_box
+
+    rng = np.random.default_rng(1)
+    room = rng.uniform(-2, 2, (900, 3))
+    outside = rng.uniform(20, 40, (100, 3))  # 10 % of the points, a building across the street
+    cams = rng.uniform(-0.5, 0.5, (30, 3))
+    sc = _box_scene(np.concatenate([room, outside]), cams)
+    lo, hi = filmed_box([sc], 0.02, 0.1)
+    assert (hi - lo).max() > 30
+    lo, hi = filmed_box([sc], 0.02, 0.1, camera_reach=2.0)
+    assert (hi - lo).max() < 10 and np.all(lo <= -1.5) and np.all(hi >= 1.5)

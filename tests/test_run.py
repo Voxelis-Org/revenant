@@ -164,7 +164,7 @@ def test_reused_cameras_and_until_cameras_make_no_modal_call(tmp_path: Path) -> 
     assert ADVICE_UPWARD in out.stdout
     assert report["steps"]["frames"] == {"ran": False, "reused": True, "seconds": None}
     assert report["steps"]["cameras"] == {"ran": False, "reused": True, "seconds": None}
-    assert report["selected_frames"] == 40 and report["kept_images"] == 40
+    assert report["selected_frames"] == 60 and report["kept_images"] == 60  # 10 s at 15 windows a second, 60 decoded
     assert str(paths.scene.absolute()) in "\n".join(out.stdout)
 
 
@@ -396,7 +396,7 @@ def test_reuse_leaves_the_local_steps_unchanged(tmp_path: Path) -> None:
     assert report["status"] == "cameras_done"
     for step in ("frames", "cameras"):
         assert report["steps"][step] == {"ran": False, "reused": True, "seconds": None}
-    assert report["decoded_frames"] == 60 and report["placed_images"] == 40
+    assert report["decoded_frames"] == 60 and report["placed_images"] == 60
 
 
 def test_redo_replaces_every_file_of_the_earlier_local_steps(tmp_path: Path) -> None:

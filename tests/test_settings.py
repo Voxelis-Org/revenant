@@ -13,11 +13,11 @@ def test_defaults_match_the_requirements_table() -> None:
     d = s.Settings()
     assert d.probe.max_duration_s == 60.0
     assert d.frames.frame_cap == 150
-    assert d.frames.windows_per_second == 4
+    assert d.frames.windows_per_second == 15
     assert d.frames.scoring_width == 320
     assert d.frames.max_saved_edge == 1600
     assert d.frames.min_selected == 20
-    assert d.cameras.sequential_overlap == 15
+    assert d.cameras.sequential_overlap == 25
     for timeout in (d.probe.tool_timeout_s, d.frames.tool_timeout_s, d.cameras.tool_timeout_s):
         assert timeout == 1200.0
     assert d.cameras.tie_points == 30

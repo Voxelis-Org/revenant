@@ -356,6 +356,9 @@ async function showSplat(s, { url, file, label, cam, home = cam, bytes }) {
       initialCameraLookAt: cam.look,
       sharedMemoryForWorkers: false,
       gpuAcceleratedSort: false,
+      // The viewer's default (0) drops the view-dependent colour the splats are trained with
+      // (SH degree 3); 2 is the most this viewer draws.
+      sphericalHarmonicsDegree: 2,
       ignoreDevicePixelRatio: matchMedia("(pointer: coarse)").matches,
     });
   } catch (e) {

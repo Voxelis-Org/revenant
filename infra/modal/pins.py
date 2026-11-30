@@ -29,6 +29,49 @@ APT_SNAPSHOT: Final = "20261118T000000Z"
 # gcc; the first approved build must confirm that (otherwise this can be dropped).
 APT_PACKAGES: Final = ("build-essential=12.9ubuntu3",)
 
+# Camera image: COLMAP built from source on Ubuntu 24.04 (CPU only, no -march=native), the recipe
+# Voxelis-Kiroween uses. The conda-forge 4.2.1 build failed its version check on some Modal CPU
+# workers on 2026-12-01 (kiosync batch); this source build ran on every camera job of that batch.
+CAMERAS_BASE_IMAGE: Final = "ubuntu:24.04"
+COLMAP_TAG: Final = "4.2.1"
+COLMAP_COMMIT_PREFIX: Final = "bd1fcf6"  # `colmap -h`: "COLMAP 4.2.1 (Commit bd1fcf6 on 2026-09-29 ...)"
+CAMERAS_APT_PACKAGES: Final = (
+    "ffmpeg",
+    "build-essential",
+    "git",
+    "pkg-config",
+    "cmake",
+    "ninja-build",
+    "libboost-program-options-dev",
+    "libboost-graph-dev",
+    "libboost-system-dev",
+    "libeigen3-dev",
+    "libopenimageio-dev",
+    "openimageio-tools",
+    "libmetis-dev",
+    "libgoogle-glog-dev",
+    "libgtest-dev",
+    "libgmock-dev",
+    "libsqlite3-dev",
+    "libglew-dev",
+    "libceres-dev",
+    "libsuitesparse-dev",
+    "libcurl4-openssl-dev",
+    "libssl-dev",
+    "libopenblas-openmp-dev",
+)
+COLMAP_CMAKE_FLAGS: Final = (
+    "-DCMAKE_BUILD_TYPE=Release",
+    "-DCUDA_ENABLED=OFF",
+    "-DOPENGL_ENABLED=OFF",
+    "-DGUI_ENABLED=OFF",
+    "-DCGAL_ENABLED=OFF",
+    "-DLSD_ENABLED=OFF",
+    "-DONNX_ENABLED=OFF",
+    "-DDOWNLOAD_ENABLED=OFF",
+    "-DBLA_VENDOR=OpenBLAS",
+)
+
 TRAIN_REQUIREMENTS: Final = "infra/modal/requirements-train.txt"  # uv pip compile --generate-hashes
 TORCH_VERSION: Final = "2.6.0+cu124"
 TORCH_INDEX: Final = "https://download.pytorch.org/whl/cu124"

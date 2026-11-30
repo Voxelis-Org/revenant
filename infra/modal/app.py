@@ -30,6 +30,11 @@ from infra.modal.pins import (  # noqa: E402
     BASE_IMAGE,
     BASE_IMAGE_DIGEST,
     BUILD_ENV,
+    CAMERAS_APT_PACKAGES,
+    CAMERAS_BASE_IMAGE,
+    COLMAP_CMAKE_FLAGS,
+    COLMAP_COMMIT_PREFIX,
+    COLMAP_TAG,
     GSPLAT_SDIST_SHA256,
     GSPLAT_VERSION,
     PYTHON,
@@ -72,17 +77,26 @@ post_image = (
     .add_local_python_source("pipeline", "infra")
 )
 
-# Frames, cameras and registration: ffmpeg and COLMAP 4.2.1 (CPU build, same version as the Mac's
-# Homebrew COLMAP) from conda-forge, pinned to the build looked up on 2026-11-20 at
-# https://api.anaconda.org/package/conda-forge/colmap/files (linux-64, cpu_gpl_h68f24ef_409). The
-# cpu_lgpl_hedcd52a_9 build died with "Illegal instruction" in the image builder; this build ran
-# `colmap -h` fine in Modal containers (AVX2, no AVX-512) on 2026-11-20. COLMAP is not run at build
-# time: the pipeline checks its version before every solve.
+# Frames, cameras and registration: ffmpeg and COLMAP 4.2.1 built from source (pins.COLMAP_*).
+# The conda-forge build failed its version check on some Modal CPU workers (2026-12-01); a portable
+# source build (no -march=native) ran on all of them. The build fails if `colmap -h` does not
+# report the pinned tag and commit, never a job.
 cameras_image = (
-    modal.Image.micromamba(python_version=PYTHON)
-    .micromamba_install("colmap=4.2.1=cpu_gpl_h68f24ef_409", "ffmpeg=9.0.2", "pip=25.3", channels=["conda-forge"])
+    modal.Image.from_registry(CAMERAS_BASE_IMAGE, add_python=PYTHON)
+    .apt_install(*CAMERAS_APT_PACKAGES)
+    .run_commands(
+        "mkdir -p /usr/include/opencv4",  # Ubuntu's OpenImageIO CMake config names it; COLMAP needs no OpenCV
+        "for lib in libblas.so.3 liblapack.so.3 libopenblas.so.0; do "
+        'update-alternatives --set "$lib-x86_64-linux-gnu" "/usr/lib/x86_64-linux-gnu/openblas-openmp/$lib"; done',
+        f"git clone --depth 1 --branch {COLMAP_TAG} https://github.com/colmap/colmap.git /tmp/colmap",
+        f'test "$(git -C /tmp/colmap rev-parse --short=7 HEAD)" = {COLMAP_COMMIT_PREFIX}',
+        "cmake -S /tmp/colmap -B /tmp/colmap/build -GNinja " + " ".join(COLMAP_CMAKE_FLAGS),
+        'cmake --build /tmp/colmap/build --parallel "$(nproc)" --target install',
+        "ldconfig && rm -rf /tmp/colmap",
+        f"colmap -h | head -1 | grep -F 'COLMAP {COLMAP_TAG} (Commit {COLMAP_COMMIT_PREFIX}'",
+        "ffmpeg -version | head -1",
+    )
     .pip_install("numpy==2.2.6", "scipy==1.15.3", "pillow==12.3.0")
-    .run_commands("ffmpeg -version | head -1")
     .add_local_python_source("pipeline", "infra")
 )
 

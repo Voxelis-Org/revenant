@@ -22,7 +22,10 @@ class ProbeSettings:
 @dataclass(frozen=True)
 class FrameSettings:
     frame_cap: int = 150  # reported by earlier work ("default"; 120 fast, 200 quality)
-    windows_per_second: int = 4  # reported by earlier work
+    # 15 (was 4, earlier work): a 9 s clip gave 37 frames and 21 solved (furnished room, measured
+    # 2026-12-01); omnisplat spreads its frame budget over the clip (pipeline.plan_fps). Clips
+    # over 10 s still hit frame_cap, so long captures are unchanged.
+    windows_per_second: int = 15
     scoring_width: int = 320  # reported by earlier work
     max_saved_edge: int = 1600  # reported by earlier work
     min_selected: int = 20  # reported by earlier work (fewest placed frames)
@@ -34,11 +37,13 @@ class FrameSettings:
 class CameraSettings:
     colmap_version: str = "4.2.1"  # tech.md
     camera_model: str = "OPENCV"  # reported by earlier work
-    sequential_overlap: int = 15  # reported by earlier work (25 for quality)
+    sequential_overlap: int = 25  # omnisplat "quality" (was 15): denser frames need a wider window
     tool_timeout_s: float = 1200.0  # reported by earlier work
     tie_points: int = 30  # reported by earlier work
     min_kept: int = 20  # reported by earlier work
     min_kept_share: float = 0.5  # user request
+    min_good_frames: int = 60  # proposed: fewer solved frames add capture advice (not a failure)
+    retry_kept_share: float = 0.8  # proposed: under this share kept, the incremental mapper is tried too
     pose_tolerance: float = 1e-6  # Requirement 8.4
     min_up_agreement: float = 0.8  # proposed confidence cutoff for estimating up from camera poses
     min_upward_degrees: float = 40.0  # capture advice threshold from Voxelis-Kiroween
@@ -87,7 +92,19 @@ class TrainSettings:
     near_plane_share: float = 0.03
     prior_mode: str = "none"  # learned priors are opt-in until validated on Revenant room captures
     prior_weight: float = 0.08  # proposed log-depth loss weight; fades before the final training phase
-    prior_seed_cap: int = 4096  # proposed cap on additional starting points from calibrated depth
+    # Starting points backprojected from calibrated depth (was 4096). Voxelis-Kiroween backprojects up
+    # to 500k (a third of its splat budget); a third of the 1M MCMC cap here. SfM alone gave 3-5k
+    # points on short clips (2026-12-01).
+    prior_seed_cap: int = 300_000
+    # Per-image exposure (a 3x4 colour transform per training image, identity at the start), as
+    # omnisplat's SITE_TRAIN_OPTIONS and Voxelis-Kiroween [train] (both 0.001). Phone auto-exposure
+    # otherwise turns into haze and colour blotches. The average transform is baked into the PLY.
+    exposure_lr: float = 0.001
+    # erank anti-needle term (omnisplat and Voxelis 0.01), from 7/30 of the run on.
+    erank_lambda: float = 0.01
+    # Every n-th image is kept out of training and scored at the end (PSNR raw and after a colour
+    # fit, SSIM); 0 = off. For comparing settings only: a held-out image does not train the splat.
+    holdout_every: int = 0
 
 
 @dataclass(frozen=True)
@@ -187,6 +204,9 @@ class DiffSettings:
     max_thinness: float = 0.15  # second extent under this share of the longest: a sliver, dropped
     box_quantile: float = 0.02  # the box: 2-98 % of both commits' SfM points ...
     box_pad: float = 0.1  # proposed: ... grown by this share of its longest side (earlier work: 5 %)
+    # proposed: ... and clipped to the cameras' box grown by this many median point-to-camera
+    # distances (0 = off), so far points seen through windows do not stretch it (2026-12-01).
+    box_camera_reach: float = 2.0
     # Floaters left out of what is shown (proposed, unmeasured): not on its own surface and in
     # front of its own floater-free surface by this margin, in this many and this share of views.
     floater_margin: float = 0.08
@@ -200,6 +220,11 @@ class DiffSettings:
     icp_min_opacity: float = 0.7
     icp_max_points: int = 150_000
     min_same_share: float = 0.5  # proposed: judged older surface that must look the same for a diff
+    # proposed: a fine alignment that moves the newer splat further than this share of the box, or
+    # turns it more, marks the diff alignment_uncertain (furnished room 2026-12-01: 0.72 units in a
+    # 6-unit room, 3.0 degrees, and no change found).
+    max_fine_shift: float = 0.03
+    max_fine_turn_deg: float = 2.0
     tint: float = 0.7  # share of the tint colour in added (green) and removed (red) parts
 
 
@@ -220,3 +245,24 @@ def settings_dict(obj: object) -> dict:
     if not dataclasses.is_dataclass(obj) or isinstance(obj, type):
         raise TypeError(f"expected a settings dataclass instance, got {type(obj).__name__}")
     return dataclasses.asdict(obj)
+
+
+def parse_train_options(pairs: list[str] | tuple[str, ...]) -> dict:
+    """`KEY=VALUE` strings -> TrainSettings overrides, each value converted to the field's type.
+    For comparing training settings (`revenant commit --train-option exposure_lr=0`). Unknown keys,
+    `prior_mode` (use --priors), repeats and unconvertible values raise ValueError."""
+    fields = {f.name: f for f in dataclasses.fields(TrainSettings)}
+    out: dict = {}
+    for pair in pairs:
+        key, sep, text = pair.partition("=")
+        key = key.strip()
+        if not sep or key not in fields or key == "prior_mode":
+            raise ValueError(f"unknown train option {pair!r}; expected KEY=VALUE with a TrainSettings field")
+        if key in out:
+            raise ValueError(f"train option {key!r} is given twice")
+        default = getattr(TrainSettings, key)
+        try:
+            out[key] = type(default)(text.strip())
+        except ValueError as exc:
+            raise ValueError(f"train option {key}: {text!r} is not a {type(default).__name__}") from exc
+    return out

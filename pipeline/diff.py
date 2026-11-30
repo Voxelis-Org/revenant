@@ -309,7 +309,13 @@ def _components(keys: np.ndarray, reach: int) -> np.ndarray:
 
 
 def keep_clusters(
-    xyz: np.ndarray, changed: np.ndarray, loose: np.ndarray, lo: np.ndarray, hi: np.ndarray, s: DiffSettings
+    xyz: np.ndarray,
+    changed: np.ndarray,
+    loose: np.ndarray,
+    lo: np.ndarray,
+    hi: np.ndarray,
+    s: DiffSettings,
+    stats: dict | None = None,
 ) -> tuple[np.ndarray, list[dict]]:
     """Groups of changed Gaussians inside the box [lo, hi]. Changed and loosely changed ones are
     grouped together on a grid of `cluster_voxels` cells along the box's longest side; a group
@@ -330,6 +336,9 @@ def keep_clusters(
     cell_of = cell_of.reshape(-1)
     per = _components(keys, 2 * s.join_cells + 1)[cell_of]  # dilating each cell by join_cells
     strict = np.bincount(per, weights=changed[members].astype(np.float64), minlength=per.max() + 1)
+    if stats is not None:  # what the grouping saw, to tune min_cluster from real runs
+        stats["candidates"] = int(changed[members].sum())
+        stats["largest_groups"] = [int(v) for v in np.sort(strict)[::-1][:8]]
     seeds = np.flatnonzero(strict >= s.min_cluster)
     small = np.flatnonzero((strict >= max(1, s.min_cluster // 4)) & (strict < s.min_cluster))
     reach = s.join_share * size
@@ -374,16 +383,44 @@ def keep_clusters(
     return keep, groups
 
 
-def filmed_box(scenes: list[TrainingScene], quantile: float, pad: float) -> tuple[np.ndarray, np.ndarray]:
+def camera_centres(scene: TrainingScene) -> np.ndarray:
+    """(I, 3) camera centres, -R^T t of each world-to-camera matrix. Pure."""
+    w2c = np.asarray(scene.world_to_cam, dtype=np.float64).reshape(-1, 4, 4)
+    return -np.einsum("ikj,ik->ij", w2c[:, :3, :3], w2c[:, :3, 3])
+
+
+def filmed_box(
+    scenes: list[TrainingScene], quantile: float, pad: float, camera_reach: float = 0.0
+) -> tuple[np.ndarray, np.ndarray]:
     """The quantile..1-quantile box of both commits' SfM points, grown on every side by `pad`
-    of its longest side. Pure."""
+    of its longest side. With `camera_reach` > 0 the box is also clipped to the cameras' own box
+    grown by camera_reach x the median distance from an SfM point to its nearest camera: points
+    seen through a window or down a corridor no longer stretch it (furnished room, 2026-12-01:
+    a 42-unit box around a 6-unit scene, so the grouping grid was 7x coarser). Pure."""
     pts = np.concatenate([np.asarray(sc.points_xyz, dtype=np.float64).reshape(-1, 3) for sc in scenes])
     pts = pts[np.isfinite(pts).all(axis=1)]
     if len(pts) < 10:
         raise ValueError("the commits have fewer than 10 SfM points between them")
     lo, hi = np.quantile(pts, quantile, axis=0), np.quantile(pts, 1 - quantile, axis=0)
     grow = pad * float((hi - lo).max())
-    return lo - grow, hi + grow
+    lo, hi = lo - grow, hi + grow
+    if camera_reach <= 0:
+        return lo, hi
+    cams = np.concatenate([camera_centres(sc) for sc in scenes])
+    cams = cams[np.isfinite(cams).all(axis=1)]
+    if len(cams) == 0:
+        return lo, hi
+    sample = pts[np.linspace(0, len(pts) - 1, min(len(pts), 20_000)).astype(np.int64)]
+    nearest = np.full(len(sample), np.inf)
+    for start in range(0, len(cams), 256):
+        d = np.linalg.norm(sample[:, None, :] - cams[None, start : start + 256, :], axis=2)
+        nearest = np.minimum(nearest, d.min(axis=1))
+    reach = camera_reach * float(np.median(nearest))
+    c_lo, c_hi = cams.min(axis=0) - reach, cams.max(axis=0) + reach
+    clipped_lo, clipped_hi = np.maximum(lo, c_lo), np.minimum(hi, c_hi)
+    if np.any(clipped_hi <= clipped_lo):
+        return lo, hi
+    return clipped_lo, clipped_hi
 
 
 # --- fine alignment ------------------------------------------------------------------------------
@@ -560,7 +597,7 @@ def diff_commits(
 ) -> DiffResult:
     """Label both commits and compose the diff splat (module docstring). Both splats and both
     scenes are in the older commit's frame already (place.py). Pure apart from the renderer."""
-    lo, hi = filmed_box([older_scene, newer_scene], s.box_quantile, s.box_pad)
+    lo, hi = filmed_box([older_scene, newer_scene], s.box_quantile, s.box_pad, s.box_camera_reach)
     size = float((hi - lo).max())
     a_old, a_new = sigmoid(older.opacity), sigmoid(newer.opacity)
 
@@ -601,8 +638,10 @@ def diff_commits(
     lab_new = classify(own_new, other_new, a_new, s)
     loose_old = loosely_gone(own_old, other_old, s) & (lab_old != FLOATER)
     loose_new = loosely_gone(own_new, other_new, s) & (lab_new != FLOATER)
-    removed, removed_groups = keep_clusters(x_old, lab_old == REMOVED, loose_old, lo, hi, s)
-    added, added_groups = keep_clusters(x_new, lab_new == REMOVED, loose_new, lo, hi, s)
+    removed_stats: dict = {}
+    added_stats: dict = {}
+    removed, removed_groups = keep_clusters(x_old, lab_old == REMOVED, loose_old, lo, hi, s, removed_stats)
+    added, added_groups = keep_clusters(x_new, lab_new == REMOVED, loose_new, lo, hi, s, added_stats)
     unfilmed = (lab_old == UNFILMED) & ~removed & ~float_old
     finite_old = np.isfinite(np.asarray(x_old)).all(axis=1)
     finite_new = np.isfinite(np.asarray(x_new)).all(axis=1)
@@ -625,6 +664,11 @@ def diff_commits(
             "turn_deg": turn,
             "applied": applied,
         },
+        # The registration left the scenes this far apart: the diff may miss or invent changes.
+        "alignment_uncertain": bool(
+            applied and (float(np.linalg.norm(fit.shift)) > s.max_fine_shift * size or turn > s.max_fine_turn_deg)
+        ),
+        "candidates": {"removed": removed_stats, "added": added_stats},
         "seen_again_share": float(judged_old.sum() / max(1, real_old.sum())),
         "same_share": same_share,
         "added": int(added.sum()),

@@ -166,7 +166,7 @@ def test_equalisation_keeps_size_and_pixel_order(g: np.ndarray) -> None:
 
 # --- select_and_save (task 9.7) ---------------------------------------------------------------
 
-SMALL = FrameSettings(scoring_width=32)
+SMALL = FrameSettings(scoring_width=32, windows_per_second=4)  # the window maths at the earlier rate
 
 
 def _paths(tmp_path: Path) -> RunPaths:
@@ -277,3 +277,10 @@ def test_rotation_90_swaps_width_and_height(tmp_path: Path) -> None:
     # Both passes ask for the stored orientation: scoring 32 px wide upright -> stored (43, 32).
     assert (decodes[0]["width"], decodes[0]["height"]) == (43, 32)
     assert (decodes[1]["width"], decodes[1]["height"]) == (32, 24)
+
+
+@pytest.mark.parametrize(("duration_s", "windows"), [(5.0, 75), (9.4, 141), (12.0, 150), (60.0, 150), (300.0, 150)])
+def test_default_windows_spread_short_clips_and_cap_long_ones(duration_s: float, windows: int) -> None:
+    # A 9.4 s clip gave 37 windows at 4 per second (furnished room, 2026-12-01); now 141.
+    d = FrameSettings()
+    assert window_count(duration_s, d.frame_cap, d.windows_per_second) == windows

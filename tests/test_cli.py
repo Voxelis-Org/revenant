@@ -229,11 +229,11 @@ def test_until_cameras_prints_the_scene_folder(
     video = _video(tmp_path)
     assert cli.main(["commit", str(video), "--name", "desk", "--until", "cameras"]) == 0
     out = capsys.readouterr().out.splitlines()
-    assert out == [
+    assert out[:2] == [
         f"cameras done: {(_isolated / 'desk' / 'scene').absolute()}",
         f"report: {_isolated / 'desk' / 'report.json'}",
-        ADVICE_UPWARD,
     ]
+    assert len(out) == 3 and "frames were solved" in out[2] and out[2].endswith(ADVICE_UPWARD)
 
 
 def test_a_stage_error_prints_stage_description_and_advice(

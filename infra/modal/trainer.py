@@ -52,6 +52,10 @@ class TrainPlan:
     prior_mode: str = "none"
     prior_weight: float = 0.08
     prior_seed_cap: int = 4096
+    exposure_lr: float = 0.0
+    erank_lambda: float = 0.0
+    erank_start: int = 0
+    holdout_every: int = 0
 
 
 def densification_end(steps: int, max_end: int = 15_000, share: float = 0.9) -> int:
@@ -186,6 +190,41 @@ def finalize_gaussians(raw: Mapping[str, np.ndarray], sh_degree: int) -> tuple[G
     return g, n - kept
 
 
+def holdout_views(count: int, every: int) -> list[int]:
+    """Indices of the held-out images: every n-th, starting at n - 1; none when every <= 1
+    (omnisplat gsplat_trainer.holdout_views)."""
+    return list(range(every - 1, count, every)) if every > 1 else []
+
+
+def psnr(a: np.ndarray, b: np.ndarray) -> float:
+    mse = float(np.mean((np.asarray(a, np.float64) - np.asarray(b, np.float64)) ** 2))
+    return float("inf") if mse <= 0 else -10.0 * math.log10(mse)
+
+
+def color_fit(render: np.ndarray, target: np.ndarray) -> np.ndarray:
+    """The render through the least-squares 3x4 colour transform onto the target ([H, W, 3] in
+    0..1), so a held-out score compares geometry and detail, not exposure (omnisplat)."""
+    x = np.concatenate([render.reshape(-1, 3), np.ones((render.size // 3, 1))], axis=1)
+    coef, *_ = np.linalg.lstsq(x, target.reshape(-1, 3), rcond=None)
+    return np.clip(x @ coef, 0.0, 1.0).reshape(render.shape)
+
+
+def bake_color_transform(sh0: np.ndarray, shn: np.ndarray, transform: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Apply a 3x4 colour transform (rgb' = M rgb + b) to the splat's own colours, exact before
+    clamping: c_k -> M c_k for k > 0, and c_0 -> M c_0 + (M 0.5 + b - 0.5) / SH_C0. sh0 (N, 1, 3),
+    shn (N, K, 3), transform (3, 4). From omnisplat gsplat_trainer.bake_color_transform."""
+    m, b = np.asarray(transform[:, :3], np.float64), np.asarray(transform[:, 3], np.float64)
+    offset = (m @ np.full(3, 0.5) + b - 0.5) / SH_C0
+    return (sh0 @ m.T + offset).astype(sh0.dtype), (shn @ m.T).astype(shn.dtype)
+
+
+def effective_rank(log_scales: np.ndarray) -> np.ndarray:
+    """exp(entropy of the normalised squared scales): 1 = a needle, 2 = a disc, 3 = a ball."""
+    s2 = np.exp(2.0 * np.asarray(log_scales, dtype=np.float64))
+    q = s2 / np.maximum(s2.sum(axis=1, keepdims=True), 1e-300)
+    return np.exp(-(q * np.log(np.maximum(q, 1e-300))).sum(axis=1))
+
+
 def mcmc_noise_lr(means_lr: float, extent: float) -> float:
     """The lr handed to MCMCStrategy, whose position noise is covariance x lr x noise_lr.
     gsplat's own trainer normalises scenes to about 1 unit; COLMAP units keep covariances
@@ -230,6 +269,8 @@ def make_plan(settings: Mapping, scene: TrainingScene) -> TrainPlan:
         # would be 0 and the size thresholds meaningless.
         raise ValueError(f"the scene extent is {extent}: the cameras do not move apart, so nothing can be trained")
     densify_end = densification_end(t.steps, t.densify_end_max, t.densify_end_share)
+    if t.exposure_lr < 0 or t.erank_lambda < 0 or t.holdout_every < 0 or t.holdout_every == 1:
+        raise ValueError("exposure_lr and erank_lambda must be >= 0 and holdout_every 0 or at least 2")
     if t.strategy not in ("mcmc", "default"):
         raise ValueError(f"the training strategy must be 'mcmc' or 'default', got {t.strategy!r}")
     mcmc = t.strategy == "mcmc"
@@ -247,6 +288,10 @@ def make_plan(settings: Mapping, scene: TrainingScene) -> TrainPlan:
         prior_mode=t.prior_mode,
         prior_weight=t.prior_weight,
         prior_seed_cap=t.prior_seed_cap,
+        exposure_lr=t.exposure_lr,
+        erank_lambda=t.erank_lambda,
+        erank_start=(7 * t.steps) // 30,
+        holdout_every=t.holdout_every,
         steps=t.steps,
         time_budget_s=float(t.time_budget_s),
         sh_degree=t.sh_degree,
@@ -394,6 +439,17 @@ def _mean_neighbour_distance(points, k: int = 3, fallback: float = 0.01):
     return out.clamp_min(1e-7)  # duplicate points would give log(0)
 
 
+def _erank_loss(log_scales):
+    """mean max(-log(erank - 1 + eps), 0): large for needles, zero once a splat is at least a
+    disc (the erank paper's term, as in omnisplat and Voxelis)."""
+    import torch
+
+    s2 = torch.exp(2.0 * log_scales)
+    q = s2 / s2.sum(dim=-1, keepdim=True).clamp_min(1e-30)
+    erank = torch.exp(-(q * torch.log(q.clamp_min(1e-30))).sum(dim=-1))
+    return torch.clamp(-torch.log(erank - 1.0 + 1e-5), min=0.0).mean()
+
+
 def _depth_loss(depth, alpha, prior):
     """Robust log-depth loss on calibrated prior pixels with an opaque-enough render."""
     import torch.nn.functional as F
@@ -490,6 +546,11 @@ def train_scene(
         name: torch.optim.Adam([{"params": params[name], "lr": lr, "name": name}], eps=1e-15, betas=(0.9, 0.999))
         for name, lr in lr0.items()
     }
+    # Per-image exposure: render' = A[:, :3] @ rgb + A[:, 3], identity at the start (omnisplat).
+    exposure = torch.nn.Parameter(torch.eye(3, 4, device=device).repeat(len(images), 1, 1))
+    exposure_optimizer = torch.optim.Adam([exposure], lr=plan.exposure_lr) if plan.exposure_lr > 0 else None
+    held_out = set(holdout_views(len(images), plan.holdout_every))
+    training = [i for i in range(len(images)) if i not in held_out]
     if mcmc:
         from gsplat.strategy import MCMCStrategy
 
@@ -530,7 +591,7 @@ def train_scene(
     def step_fn(s: int) -> None:
         nonlocal supervised_steps
         if not order:
-            order.extend(rng.permutation(len(images)).tolist())
+            order.extend(np.asarray(training)[rng.permutation(len(training))].tolist())
         i = order.pop()
         prior = targets.get(i) if s < prior_end and plan.prior_weight > 0 else None
         pixels = images[i].float().unsqueeze(0) / 255.0  # (1, H, W, 3)
@@ -557,6 +618,8 @@ def train_scene(
             strategy.step_pre_backward(params, optimizers, state, s, info)
         if prior is not None:
             renders, depth = renders[..., :3], renders[..., 3:]
+        if exposure_optimizer is not None:
+            renders = renders @ exposure[i, :, :3].T + exposure[i, :, 3]
         l1 = F.l1_loss(renders, pixels)
         ssim = _ssim(renders.permute(0, 3, 1, 2), pixels.permute(0, 3, 1, 2))
         loss = plan.l1_weight * l1 + plan.ssim_weight * (1.0 - ssim)
@@ -567,8 +630,10 @@ def train_scene(
         if mcmc:  # gsplat's mcmc preset regularisers: fewer, smaller, more decided splats
             loss = loss + plan.opacity_reg * torch.sigmoid(params["opacities"]).mean()
             loss = loss + plan.scale_reg * torch.exp(params["scales"]).mean()
+        if plan.erank_lambda > 0 and s >= plan.erank_start:
+            loss = loss + plan.erank_lambda * _erank_loss(params["scales"])
         loss.backward()
-        for opt in optimizers.values():
+        for opt in (*optimizers.values(), *((exposure_optimizer,) if exposure_optimizer is not None else ())):
             opt.step()
             opt.zero_grad(set_to_none=True)
         if mcmc:
@@ -590,10 +655,20 @@ def train_scene(
     torch.cuda.synchronize()
     log(f"train: stopped after {reached} steps ({reason})")
 
+    average = exposure.detach()[training].mean(dim=0) if exposure_optimizer is not None else None
+    holdout = _score_holdout(params, images, viewmats, ks, sorted(held_out), plan, average) if held_out else None
+    if holdout:
+        log(
+            f"holdout: PSNR {holdout['psnr']:.2f} dB ({holdout['psnr_color_fit']:.2f} after colour fit), "
+            f"SSIM {holdout['ssim']:.4f} over {holdout['views']} views"
+        )
+
     write_start = time.monotonic()
     raw = {
         name: params[name].detach().cpu().numpy() for name in ("means", "scales", "quats", "opacities", "sh0", "shN")
     }
+    if average is not None:  # saved in the colours of an average training frame (omnisplat)
+        raw["sh0"], raw["shN"] = bake_color_transform(raw["sh0"], raw["shN"], average.cpu().numpy())
     g, dropped = finalize_gaussians(raw, plan.sh_degree)
     del raw
     write_splat(Path(out_ply), g)
@@ -622,6 +697,9 @@ def train_scene(
             "seeds": len(points),
             "supervised_steps": supervised_steps,
         },
+        "exposure_lr": plan.exposure_lr,
+        "erank_lambda": plan.erank_lambda,
+        "holdout": holdout,
         "initial_gaussians": n0,
         "images": len(images),
         "sh_degree": plan.sh_degree,
@@ -630,4 +708,46 @@ def train_scene(
         "load_seconds": load_seconds,
         "write_seconds": written - write_start,
         "seconds": written - t0,  # from the start of the first step until the PLY is written
+    }
+
+
+def _score_holdout(params, images, viewmats, ks, held_out: list[int], plan: TrainPlan, average) -> dict:
+    """Render each held-out image (through the average training exposure, as the saved splat
+    looks) and score it: mean PSNR raw and after a least-squares colour fit, and mean SSIM."""
+    import torch
+    from gsplat import rasterization
+
+    raw, fitted, ssims = [], [], []
+    with torch.no_grad():
+        for i in held_out:
+            h, w = images[i].shape[:2]
+            render, _, _ = rasterization(
+                means=params["means"],
+                quats=params["quats"],
+                scales=torch.exp(params["scales"]),
+                opacities=torch.sigmoid(params["opacities"]),
+                colors=torch.cat([params["sh0"], params["shN"]], 1),
+                viewmats=viewmats[i : i + 1],
+                Ks=ks[i : i + 1],
+                width=int(w),
+                height=int(h),
+                sh_degree=plan.sh_degree,
+                near_plane=plan.near_plane,
+                packed=False,
+            )
+            rgb = render[0, ..., :3]
+            if average is not None:
+                rgb = rgb @ average[:, :3].T + average[:, 3]
+            rgb = rgb.clamp(0, 1)
+            target = images[i].float() / 255.0
+            ssims.append(float(_ssim(rgb.permute(2, 0, 1)[None], target.permute(2, 0, 1)[None])))
+            a, b = rgb.cpu().numpy(), target.cpu().numpy()
+            raw.append(psnr(a, b))
+            fitted.append(psnr(color_fit(a, b), b))
+    return {
+        "views": len(held_out),
+        "every": plan.holdout_every,
+        "psnr": round(float(np.mean(raw)), 3),
+        "psnr_color_fit": round(float(np.mean(fitted)), 3),
+        "ssim": round(float(np.mean(ssims)), 4),
     }

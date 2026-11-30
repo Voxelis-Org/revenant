@@ -252,3 +252,70 @@ def test_make_plan_takes_the_given_settings() -> None:
 def test_make_plan_refusals(settings: dict, scene: TrainingScene, message: str) -> None:
     with pytest.raises(ValueError, match=message):
         make_plan(settings, scene)
+
+
+# --- exposure, erank and held-out scoring (ported from omnisplat gsplat_trainer) ---------------
+
+from infra.modal.trainer import (  # noqa: E402
+    SH_C0,
+    bake_color_transform,
+    color_fit,
+    effective_rank,
+    holdout_views,
+    psnr,
+)
+from pipeline.settings import parse_train_options  # noqa: E402
+
+
+def test_holdout_views_take_every_nth_image() -> None:
+    assert holdout_views(20, 8) == [7, 15]
+    assert holdout_views(20, 0) == [] and holdout_views(20, 1) == []
+
+
+def test_psnr_and_colour_fit() -> None:
+    rng = np.random.default_rng(0)
+    target = rng.random((8, 8, 3))
+    assert psnr(target, target) == math.inf
+    assert psnr(np.zeros((2, 2, 3)), np.full((2, 2, 3), 0.1)) == pytest.approx(20.0)
+    darker = 0.5 * target + 0.1  # an exposure change only
+    assert psnr(color_fit(darker, target), target) > 60
+
+
+@given(
+    m=hnp.arrays(np.float64, (3, 3), elements=st.floats(-2, 2)),
+    b=hnp.arrays(np.float64, (3,), elements=st.floats(-1, 1)),
+    c0=hnp.arrays(np.float64, (3,), elements=st.floats(-2, 2)),
+)
+def test_baking_a_colour_transform_matches_applying_it_to_the_render(m, b, c0) -> None:
+    # Degree 0 render: rgb = SH_C0 c0 + 0.5. Baked colours must render to M rgb + b.
+    transform = np.concatenate([m, b[:, None]], axis=1)
+    sh0, shn = bake_color_transform(c0.reshape(1, 1, 3), np.zeros((1, 3, 3)), transform)
+    rgb = SH_C0 * c0 + 0.5
+    np.testing.assert_allclose(SH_C0 * sh0[0, 0] + 0.5, m @ rgb + b, atol=1e-9)
+    assert shn.shape == (1, 3, 3)
+
+
+def test_effective_rank_of_needle_disc_and_ball() -> None:
+    logs = np.log(np.array([[1.0, 1e-4, 1e-4], [1.0, 1.0, 1e-4], [1.0, 1.0, 1.0]]))
+    np.testing.assert_allclose(effective_rank(logs), [1.0, 2.0, 3.0], atol=1e-3)
+
+
+def test_plan_carries_exposure_erank_and_holdout() -> None:
+    plan = make_plan({"steps": 3000, "holdout_every": 8}, tiny_scene(CENTRES))
+    assert plan.exposure_lr == 0.001 and plan.erank_lambda == 0.01
+    assert plan.erank_start == 700 and plan.holdout_every == 8
+    with pytest.raises(ValueError):
+        make_plan({"holdout_every": 1}, tiny_scene(CENTRES))
+    with pytest.raises(ValueError):
+        make_plan({"exposure_lr": -1.0}, tiny_scene(CENTRES))
+
+
+def test_train_options_are_typed_and_checked() -> None:
+    assert parse_train_options(["exposure_lr=0", "holdout_every=8", "strategy=default"]) == {
+        "exposure_lr": 0.0,
+        "holdout_every": 8,
+        "strategy": "default",
+    }
+    for bad in (["nope=1"], ["prior_mode=depth"], ["steps"], ["steps=1.5"], ["steps=1", "steps=2"]):
+        with pytest.raises(ValueError):
+            parse_train_options(bad)
