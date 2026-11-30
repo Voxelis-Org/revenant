@@ -261,6 +261,47 @@ def test_ready_to_train_exits_3_without_modal(
     assert "ready to train" in out and "REVENANT_APPROVED_SPEND=1 uv run revenant commit" in out
 
 
+def test_preset_is_recorded_and_kept_in_the_continue_command(
+    tmp_path: Path, _isolated: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    video = _video(tmp_path)
+    argv = ["commit", str(video), "--name", "desk", "--preset", "quality", "--train-option", "holdout_every=8"]
+    assert cli.main(argv) == 3
+    out = capsys.readouterr().out
+    assert "--preset quality --train-option holdout_every=8" in out
+    report = json.loads((_isolated / "desk" / "report.json").read_text())
+    assert report["preset"] == "quality" and report["train_options"] == ["holdout_every=8"]
+    frames = json.loads((_isolated / "desk" / "reports" / "frames.json").read_text())
+    assert frames["settings"]["frame_cap"] == 200
+
+
+def test_default_preset_keeps_the_continue_command_short(
+    tmp_path: Path, _isolated: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["commit", str(_video(tmp_path)), "--name", "desk"]) == 3
+    assert "--preset" not in capsys.readouterr().out
+    assert json.loads((_isolated / "desk" / "report.json").read_text())["preset"] == "default"
+
+
+def test_unknown_preset_is_a_usage_error(tmp_path: Path, _isolated: Path) -> None:
+    assert cli.main(["commit", str(_video(tmp_path)), "--name", "desk", "--preset", "huge"]) == 2
+    assert not (_isolated / "desk").exists()
+
+
+def test_remote_cameras_get_the_preset_frame_cap(
+    tmp_path: Path, _isolated: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[int] = []
+
+    def fake_remote(video: Path, name: str, root: Path, frame_cap: int) -> None:
+        seen.append(frame_cap)  # None: go on (the fakes then select the frames here)
+
+    monkeypatch.setattr(cli, "REMOTE_CAMERAS", True)
+    monkeypatch.setattr(cli, "_remote_cameras", fake_remote)
+    assert cli.main(["commit", str(_video(tmp_path)), "--name", "desk", "--preset", "fast"]) == 3
+    assert seen == [120]
+
+
 def test_real_tools_imports_neither_infra_nor_modal_until_the_factory_is_called() -> None:
     code = textwrap.dedent(
         """

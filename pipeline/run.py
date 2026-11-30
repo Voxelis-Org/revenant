@@ -58,6 +58,8 @@ class RunRequest:
     commit_name: str
     until: Literal["cameras"] | None
     local: bool = False
+    preset: str = "default"  # `--preset`, recorded in the report and kept in the continue command
+    train_options: tuple[str, ...] = ()  # `--train-option KEY=VALUE` as typed, for the same reasons
 
 
 @dataclass(frozen=True)
@@ -192,7 +194,10 @@ class _Run:
             video_sha256=sha,
             run_ids=run_ids,
             started_at=utc_now(),
+            preset=req.preset,
+            train_options=list(req.train_options),
         )
+        self.reuse_note: str | None = None
         self.stage = "probe"
 
     @property
@@ -216,6 +221,12 @@ class _Run:
             self.reused_simulated |= bool(data.get("simulated"))
             copy_counts(self.report, data.get("counts"))
             self.report.steps[step] = StepRecord(ran=False, reused=True, seconds=None)
+            cap = (data.get("settings") or {}).get("frame_cap") if step == "frames" else None
+            if isinstance(cap, int) and cap != self.settings.frames.frame_cap:
+                self.reuse_note = (
+                    f"frames and cameras reused from an earlier run with frame cap {cap} (this preset asks "
+                    f"{self.settings.frames.frame_cap}); use a new --name to select frames again"
+                )
 
     def frames_step(self) -> FrameSelection:
         s = self.settings
@@ -437,7 +448,7 @@ def run_commit(
             run.cameras_step(selection)
 
         scene = paths.scene.absolute()
-        advice = (run.report.capture_warning,) if run.report.capture_warning else ()
+        advice = tuple(x for x in (run.report.capture_warning, run.reuse_note) if x)
         if req.until == "cameras":
             run.finish("cameras_done")
             return RunOutcome(EXIT_OK, (f"cameras done: {scene}", f"report: {paths.report.absolute()}", *advice), ())
@@ -448,6 +459,10 @@ def run_commit(
             again = f"{ENV_VAR}=1 uv run revenant commit {shlex.quote(req.video_arg)} --name {req.commit_name}"
             if settings.train.prior_mode != "none":
                 again += f" --priors {shlex.quote(settings.train.prior_mode)}"
+            if req.preset != "default":
+                again += f" --preset {shlex.quote(req.preset)}"
+            for option in req.train_options:
+                again += f" --train-option {shlex.quote(option)}"
             return RunOutcome(EXIT_READY, (f"ready to train: {scene}", f"to continue: {again}", *advice), ())
 
         lines = run.splat_steps()

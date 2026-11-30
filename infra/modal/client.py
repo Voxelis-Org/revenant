@@ -175,10 +175,11 @@ def _download(volume: object, remote: PurePosixPath, local: Path) -> None:
 
 
 def remote_cameras(
-    video: Path, commit_name: str, video_sha256: str, run_root: Path
+    video: Path, commit_name: str, video_sha256: str, run_root: Path, frame_cap: int | None = None
 ) -> tuple[int, list[str], list[str]]:
-    """Upload the video, run probe + frames + cameras on Modal, and download the Run_Folder's
-    reports, scene, original and grey frames, solved model and logs into the local Run_Folder."""
+    """Upload the video, run probe + frames + cameras on Modal (at most `frame_cap` frames; the
+    default FrameSettings when None), and download the Run_Folder's reports, scene, original and
+    grey frames, solved model and logs into the local Run_Folder."""
     import modal
 
     import infra.modal.app as modal_app
@@ -189,7 +190,7 @@ def remote_cameras(
     with modal_app.runs_volume.batch_upload(force=True) as batch:
         batch.put_file(str(video), str(remote / "video" / name))
     with modal.enable_output(), modal_app.app.run():
-        out = modal_app.cameras_step.remote(commit_name, job, name)
+        out = modal_app.cameras_step.remote(commit_name, job, name, frame_cap)
     prefix = remote / "outputs" / commit_name
     wanted = ("report.json", "reports/", "scene/", "frames/", "match/", "colmap/solved/", "colmap/logs/", "logs/")
     files = [

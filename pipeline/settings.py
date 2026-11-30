@@ -268,6 +268,30 @@ def settings_dict(obj: object) -> dict:
     return dataclasses.asdict(obj)
 
 
+# `revenant commit --preset` (T11, 2026-12-01; proposed, unmeasured until the T12 runs). Frame cap
+# 120 / 150 / 200 (earlier work's frame presets), training steps 7k / 15k / 30k (omnisplat and
+# Voxelis presets) and the MCMC splat cap 1M / 1M / 2M (earlier work: 1M at 15k steps scored as 2M).
+# "default" is exactly the dataclass defaults. Explicit --train-option values win over a preset.
+PRESETS: dict[str, dict[str, dict]] = {
+    "fast": {"frames": {"frame_cap": 120}, "train": {"steps": 7_000, "mcmc_cap": 1_000_000}},
+    "default": {"frames": {"frame_cap": 150}, "train": {"steps": 15_000, "mcmc_cap": 1_000_000}},
+    "quality": {"frames": {"frame_cap": 200}, "train": {"steps": 30_000, "mcmc_cap": 2_000_000}},
+}
+DEFAULT_PRESET = "default"
+
+
+def preset_settings(
+    preset: str = DEFAULT_PRESET, *, prior_mode: str = "none", train_options: dict | None = None
+) -> Settings:
+    """The Settings of a commit: the preset's frame and training values, then `prior_mode` and the
+    explicit `train_options` (parse_train_options) on top. Unknown presets raise ValueError."""
+    if preset not in PRESETS:
+        raise ValueError(f"unknown preset {preset!r}; expected one of {', '.join(PRESETS)}")
+    values = PRESETS[preset]
+    train = {**values["train"], **(train_options or {}), "prior_mode": prior_mode}
+    return Settings(frames=FrameSettings(**values["frames"]), train=TrainSettings(**train))
+
+
 def parse_train_options(pairs: list[str] | tuple[str, ...]) -> dict:
     """`KEY=VALUE` strings -> TrainSettings overrides, each value converted to the field's type.
     For comparing training settings (`revenant commit --train-option exposure_lr=0`). Unknown keys,

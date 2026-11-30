@@ -115,8 +115,9 @@ setting that hurts can be dropped:
       Gaussians (Voxelis `train/backproject.py`, share 1/3). Biggest effect when the SfM cloud is under
       10k points.
 - [ ] **T10 Normal and depth-normal loss** (0.05, every 4 steps, from step 3000), plus fused SSIM.
-- [ ] **T11 Presets.** `default` = 15k steps, 2M cap. `quality` = 30k steps, 3M cap (Voxelis
-      values). Expose the preset as `revenant commit --preset`.
+- [x] **T11 Presets.** `default` = 15k steps, 2M cap. `quality` = 30k steps, 3M cap (Voxelis
+      values). Expose the preset as `revenant commit --preset`. *(Built 2026-12-01 as fast / default /
+      quality = frames 120/150/200, steps 7k/15k/30k, MCMC cap 1M/1M/2M; `--train-option` wins.)*
 - [ ] **T12 Acceptance.** Bedroom A before: held-out PSNR at least 2 dB over baseline, no colour
       blotches on walls, and an owner side-by-side check in SuperSplat against omnisplat's splat of
       the same clip (run it once through omnisplat for the reference). *(about 6 H100 runs in total)*
@@ -128,10 +129,11 @@ setting that hurts can be dropped:
 - [x] **T14 Tighter box.** Build the diff box from the cleaned splats' 2-98% extent of
       *multi-view* Gaussians, not from SfM points plus padding. This makes the 400-cell grid about 5×
       finer.
-- [ ] **T15 Cluster size relative to the scene.** Replace the fixed `min_cluster` 1000 with a
+- [x] **T15 Cluster size relative to the scene.** Replace the fixed `min_cluster` 1000 with a
       physical minimum size (for example ≥ 0.5% of the box diagonal and ≥ 150 Gaussians), so a
-      backpack or a bag counts and a sliver does not.
-- [ ] **T16 Colour evidence.** For Gaussians the depth test calls "same", also compare the newer
+      backpack or a bag counts and a sliver does not. *(Built as `min_cluster_floor` / `min_region_share`,
+      off by default until tuned from `candidates` on the bedroom pair.)*
+- [x] **T16 Colour evidence.** For Gaussians the depth test calls "same", also compare the newer
       render's colour against the older render from the older cameras (a robust Lab difference over
       ≥ 3 views). Mark the result as "changed appearance" (a third tint). This covers curtains and
       posters.

@@ -137,6 +137,19 @@ def test_failed_gate_makes_no_modal_call_and_changes_nothing(tmp_path: Path, mon
     assert report["trained_gaussians"] is None
 
 
+def test_reused_frames_with_another_frame_cap_are_flagged(tmp_path: Path) -> None:
+    from pipeline.settings import preset_settings
+
+    video, outputs = make_video(tmp_path / "in"), tmp_path / "outputs"
+    assert commit(video, outputs, fake_tools(CountingFactory()), env={}, until="cameras").exit_code == 0
+    out = commit(video, outputs, fake_tools(CountingFactory()), env={}, settings=preset_settings("quality"))
+    assert out.exit_code == 3
+    note = [line for line in out.stdout if "reused from an earlier run with frame cap 150" in line]
+    assert note and "asks 200" in note[0]
+    same = commit(video, outputs, fake_tools(CountingFactory()), env={})
+    assert not any("frame cap" in line for line in same.stdout)
+
+
 def test_reused_cameras_and_until_cameras_make_no_modal_call(tmp_path: Path) -> None:
     video, outputs = make_video(tmp_path / "in"), tmp_path / "outputs"
     paths = run_paths(outputs, COMMIT)

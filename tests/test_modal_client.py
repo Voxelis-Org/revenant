@@ -206,7 +206,7 @@ def test_remote_cameras_downloads_originals_before_the_report(stubs: types.Simpl
     )
 
     assert remote_cameras(video, COMMIT, sha, root) == (0, [], [])
-    assert stubs.module.cameras_step.calls == [(COMMIT, job_id, video.name)]
+    assert stubs.module.cameras_step.calls == [(COMMIT, job_id, video.name, None)]
     assert (root / "frames" / "000001.jpg").read_bytes() == b"original"
     assert (root / "match" / "000001.jpg").read_bytes() == b"greyscale"
     assert stubs.volume.calls[-1] == ("read_file", f"{prefix}/report.json")

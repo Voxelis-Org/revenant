@@ -173,12 +173,13 @@ def _copy_tree(src: Path, dst: Path, skip: tuple[str, ...] = ()) -> None:
 
 
 @app.function(image=cameras_image, volumes={VOLUME_MOUNT: runs_volume}, timeout=3600, retries=0, cpu=8.0, memory=16384)
-def cameras_step(commit_name: str, job_id: str, video_name: str) -> dict:
+def cameras_step(commit_name: str, job_id: str, video_name: str, frame_cap: int | None = None) -> dict:
     """Probe, frames and cameras (`run_commit --until cameras`) for the video uploaded to
-    runs/<commit>/<job>/video/<name>. Works on local disk, then copies the Run_Folder (without
+    runs/<commit>/<job>/video/<name>, keeping at most `frame_cap` frames (`--preset`; the
+    FrameSettings default when None). Works on local disk, then copies the Run_Folder (without
     the COLMAP database) to runs/<commit>/<job>/outputs/<commit>/. Returns the run outcome."""
     from pipeline.run import RunRequest, run_commit
-    from pipeline.settings import Settings
+    from pipeline.settings import FrameSettings, Settings
     from pipeline.tools import ColmapCli, FfmpegDecoder, FfprobeTool, SubprocessChildRunner, Tools
 
     if not _SAFE_NAME.fullmatch(video_name):
@@ -196,7 +197,8 @@ def cameras_step(commit_name: str, job_id: str, video_name: str) -> dict:
 
     tools = Tools(FfprobeTool(), FfmpegDecoder(), ColmapCli(), no_modal, SubprocessChildRunner())
     req = RunRequest(video=video, video_arg=video_name, commit_name=commit_name, until="cameras")
-    outcome = run_commit(req, outputs_root=work / "outputs", tools=tools, settings=Settings(), env={})
+    frames = FrameSettings() if frame_cap is None else FrameSettings(frame_cap=int(frame_cap))
+    outcome = run_commit(req, outputs_root=work / "outputs", tools=tools, settings=Settings(frames=frames), env={})
     out_dir = job_dir / "outputs" / commit_name
     shutil.rmtree(out_dir, ignore_errors=True)
     _copy_tree(work / "outputs" / commit_name, out_dir, skip=("colmap/database.db",))
