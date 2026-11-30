@@ -91,7 +91,7 @@ post_image = (
     .add_local_dir(str(_REPO / SPLAT_TRANSFORM_DIR), "/opt/splat-transform", copy=True)
     .run_commands(
         "cd /opt/splat-transform && npm ci --ignore-scripts --no-audit --no-fund",
-        f"/opt/splat-transform/node_modules/.bin/splat-transform --version | grep -F 'v{SPLAT_TRANSFORM_VERSION} '",
+        f"/opt/splat-transform/node_modules/.bin/splat-transform --version 2>&1 | grep -F 'v{SPLAT_TRANSFORM_VERSION} '",
     )
     .pip_install("numpy==2.2.6", "scipy==1.15.3", "pillow==12.3.0")
     .add_local_python_source("pipeline", "infra")
