@@ -365,3 +365,40 @@ def test_no_candidates_still_reports_stats() -> None:
     none = np.zeros(len(xyz), bool)
     keep, groups = keep_clusters(xyz, none, none, lo, hi, DiffSettings(), stats)
     assert not keep.any() and groups == [] and stats["candidates"] == 0 and stats["largest_groups"] == []
+
+
+# --- photo check: haze that does not look like its own video is not a change (2026-12-01) -------
+
+
+def test_a_region_that_does_not_look_like_its_own_frames_is_dropped() -> None:
+    from pipeline.diff import drop_mismatched, photo_mismatch
+
+    w = h = 40
+    k = np.array([[40.0, 0, 20], [0, 40.0, 20], [0, 0, 1]])
+    views = [(np.eye(4), k, w, h) for _ in range(4)]
+    render_rgb = np.zeros((h, w, 3))
+    render_rgb[:, :20] = [0.8, 0.1, 0.1]  # left: red in the render and in the photo
+    render_rgb[:, 20:] = [0.1, 0.1, 0.8]  # right: blue in the render ...
+    photo = render_rgb.copy()
+    photo[:, 20:] = [0.1, 0.8, 0.1]  # ... but green in the video frame (a smear)
+
+    def render(w2c, kk, ww, hh):
+        return render_rgb, np.full((h, w), 2.0), np.ones((h, w))
+
+    ys, xs = np.mgrid[2:38:2, 2:38:2]
+    left = np.stack([(xs[xs < 18] - 20) / 40 * 2, (ys[xs < 18] - 20) / 40 * 2, np.full((xs < 18).sum(), 2.0)], 1)
+    right = np.stack([(xs[xs > 22] - 20) / 40 * 2, (ys[xs > 22] - 20) / 40 * 2, np.full((xs > 22).sum(), 2.0)], 1)
+    xyz = np.concatenate([left, right])
+    kept = np.ones(len(xyz), bool)
+
+    def box(p: np.ndarray) -> dict:
+        return {"box_min": (p.min(0) - 1e-6).tolist(), "box_max": (p.max(0) + 1e-6).tolist()}
+
+    groups = [box(left), box(right)]
+    s = DiffSettings(colour_blur=0, photo_min_points=5)
+    photo_mismatch(groups, xyz, kept, views, [photo] * 4, render, s)
+    assert groups[0]["photo_mismatch"] == 0.0 and groups[1]["photo_mismatch"] == 1.0
+    assert groups[0]["photo_views"] == 4
+    left_groups = drop_mismatched(groups, xyz, kept, s)
+    assert left_groups == [groups[0]]
+    assert kept[: len(left)].all() and not kept[len(left) :].any()

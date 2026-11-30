@@ -40,6 +40,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 
@@ -531,6 +532,93 @@ def camera_centres(scene: TrainingScene) -> np.ndarray:
     return -np.einsum("ikj,ik->ij", w2c[:, :3, :3], w2c[:, :3, 3])
 
 
+def view_photos(scene: TrainingScene, views: list[View], max_views: int, max_edge: int) -> list[np.ndarray] | None:
+    """The video frames behind `camera_views(scene, max_views, max_edge)`, resized to each view,
+    as float RGB in 0..1; None when a frame file is missing (then no photo check). Reads files."""
+    from PIL import Image
+
+    n = len(scene.names)
+    if len(scene.image_paths) != n:
+        return None
+    idx = range(n) if n <= max_views else np.linspace(0, n - 1, max_views).round().astype(int).tolist()
+    out = []
+    for i, (_, _, w, h) in zip(sorted(set(idx)), views, strict=True):
+        path = Path(scene.image_paths[i])
+        if not path.is_file():
+            return None
+        with Image.open(path) as im:
+            out.append(np.asarray(im.convert("RGB").resize((w, h), Image.Resampling.BILINEAR), np.float64) / 255.0)
+    return out
+
+
+def photo_mismatch(
+    groups: list[dict],
+    xyz: np.ndarray,
+    kept: np.ndarray,
+    views: list[View],
+    photos: list[np.ndarray],
+    render: Render,
+    s: DiffSettings,
+) -> None:
+    """Adds `photo_mismatch` to each region: the share of its own views (where its Gaussians lie
+    on the rendered surface) in which its own splat's render does not look like the video frame,
+    after one gain per channel matched over the whole frame. Haze or a smear left where the video
+    barely looked renders a colour the frame never had (bedroom 2026-12-01: a brown smear in
+    front of the doorway, called removed against every other video); a real object matches.
+    Pure apart from the render."""
+    if not groups:
+        return
+    xyz = np.asarray(xyz, dtype=np.float64)
+    members = []
+    for group in groups:
+        lo, hi = np.asarray(group["box_min"]), np.asarray(group["box_max"])
+        with np.errstate(invalid="ignore"):
+            members.append(np.flatnonzero(kept & ((xyz >= lo) & (xyz <= hi)).all(axis=1)))
+    looked = np.zeros(len(groups))
+    wrong = np.zeros(len(groups))
+    for view, photo in zip(views, photos, strict=True):
+        rgb, depth, alpha = (np.asarray(x) for x in render(*view))
+        colour = _straight_colour(rgb, alpha, s.colour_blur)
+        covered = alpha >= s.min_alpha
+        if covered.sum() < s.colour_min_pixels:
+            continue
+        lin_r, lin_p = linear_rgb(colour[covered]), linear_rgb(photo[covered])
+        gain = np.clip(np.median(lin_p, axis=0) / np.maximum(np.median(lin_r, axis=0), 1e-4), 0.25, 4.0)
+        for g, m in enumerate(members):
+            if len(m) == 0:
+                continue
+            pts = xyz[m].astype(np.float32)
+            rel = depth_relation(pts, view, depth, alpha, s.min_alpha)
+            idx, ui, vi, _ = pixels(pts, view)
+            on = np.abs(rel[idx]) <= s.real_margin
+            if on.sum() < s.photo_min_points:
+                continue
+            ui, vi = ui[on], vi[on]
+            d = lab(np.clip(linear_rgb(colour[vi, ui]) * gain, 0, 1)) - lab(linear_rgb(photo[vi, ui]))
+            d[:, 0] *= s.colour_luma_weight
+            looked[g] += 1
+            wrong[g] += float(np.median(np.linalg.norm(d, axis=1))) > s.photo_margin
+    for g, group in enumerate(groups):
+        group["photo_views"] = int(looked[g])
+        group["photo_mismatch"] = float(wrong[g] / looked[g]) if looked[g] else None
+
+
+def drop_mismatched(groups: list[dict], xyz: np.ndarray, kept: np.ndarray, s: DiffSettings) -> list[dict]:
+    """Removes from `kept` (in place) the regions whose photo_mismatch is over s.photo_max_mismatch
+    and returns the regions left. Their Gaussians stay in the splat, untinted. Pure."""
+    xyz = np.asarray(xyz, dtype=np.float64)
+    left = []
+    for group in groups:
+        share = group.get("photo_mismatch")
+        if share is not None and group.get("photo_views", 0) >= s.photo_min_views and share > s.photo_max_mismatch:
+            lo, hi = np.asarray(group["box_min"]), np.asarray(group["box_max"])
+            with np.errstate(invalid="ignore"):
+                kept &= ~((xyz >= lo) & (xyz <= hi)).all(axis=1)
+            continue
+        left.append(group)
+    return left
+
+
 def region_evidence(
     groups: list[dict],
     xyz: np.ndarray,
@@ -814,6 +902,20 @@ def diff_commits(
     added, added_groups = keep_clusters(x_new, lab_new == REMOVED, loose_new, lo, hi, s, added_stats)
     region_evidence(removed_groups, x_old, removed, own_old, a_old, older, s)
     region_evidence(added_groups, x_new, added, own_new, a_new, newer, s)
+    dropped = {"removed": 0, "added": 0}
+    if s.photo_check and (removed_groups or added_groups):
+        for kind, groups, x, kept, sc, views, render in (
+            ("removed", removed_groups, x_old, removed, older_scene, views_old, render_old_clean),
+            ("added", added_groups, x_new, added, newer_scene, views_new, render_new_clean),
+        ):
+            photos = view_photos(sc, views, s.max_views, s.max_edge) if groups else None
+            if photos is None:
+                continue
+            photo_mismatch(groups, x, kept, views, photos, render, s)
+            left = drop_mismatched(groups, x, kept, s)
+            dropped[kind] = len(groups) - len(left)
+            groups[:] = left
+        log(f"diff: photo check dropped {dropped['removed']} removed and {dropped['added']} added regions")
     appearance = np.zeros(len(x_new), bool)
     appearance_groups: list[dict] = []
     appearance_stats: dict = {}
@@ -853,6 +955,7 @@ def diff_commits(
         "alignment_uncertain": bool(
             applied and (float(np.linalg.norm(fit.shift)) > s.max_fine_shift * size or turn > s.max_fine_turn_deg)
         ),
+        "photo_dropped": dropped,
         "candidates": {"removed": removed_stats, "added": added_stats, "appearance": appearance_stats},
         "seen_again_share": float(judged_old.sum() / max(1, real_old.sum())),
         "same_share": same_share,

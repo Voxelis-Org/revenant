@@ -265,6 +265,14 @@ class DiffSettings:
     colour_share: float = 0.7  # proposed: ... and this share of the views that compared it (like gone_share)
     colour_blur: int = 2  # proposed: box blur radius, pixels of the max_edge renders
     colour_min_pixels: int = 50  # proposed: fewer compared pixels in a view: no gain match, the view is skipped
+    # Photo check (proposed, 2026-12-01): a removed or added region whose own splat does not look
+    # like its own video frames (Lab distance over photo_margin, gain matched per frame) in more
+    # than photo_max_mismatch of at least photo_min_views views is haze or a smear, not a change.
+    photo_check: bool = True
+    photo_margin: float = 20.0
+    photo_max_mismatch: float = 0.5
+    photo_min_views: int = 3
+    photo_min_points: int = 20
 
 
 @dataclass(frozen=True)
