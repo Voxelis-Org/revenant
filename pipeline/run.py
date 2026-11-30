@@ -40,7 +40,7 @@ from pipeline.reports import (
     write_report,
     write_step_report,
 )
-from pipeline.settings import Settings, settings_dict
+from pipeline.settings import DEFAULT_PRIOR_MODE, Settings, settings_dict
 from pipeline.spend_gate import ENV_VAR, approved
 from pipeline.tools import Tools, UsageTracker
 
@@ -457,7 +457,7 @@ def run_commit(
         if not req.local and not approved(env):  # the one Spend_Gate check of a Modal run (9.1)
             run.finish("ready_to_train")
             again = f"{ENV_VAR}=1 uv run revenant commit {shlex.quote(req.video_arg)} --name {req.commit_name}"
-            if settings.train.prior_mode != "none":
+            if settings.train.prior_mode != DEFAULT_PRIOR_MODE:
                 again += f" --priors {shlex.quote(settings.train.prior_mode)}"
             if req.preset != "default":
                 again += f" --preset {shlex.quote(req.preset)}"

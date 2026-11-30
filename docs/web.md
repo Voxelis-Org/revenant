@@ -16,7 +16,7 @@ Run `revenant gui` in a [local project](local.md) to open it in your browser, or
 
 A place page polls every 3 s while one of its jobs is queued or running, a job page every 2 s.
 "Remove from place" only edits the place's list; the commit's files in `outputs/` stay.
-In **Add a commit**, choose **Standard**, **Depth priors**, or **Depth + wall refinement**. The commit page shows the mode used and any fallback. [Geometry priors](reconstruction-notes.md#optional-geometry-priors)
+In **Add a commit**, choose **Depth priors** (the default), **Standard**, or **Depth + wall refinement**. The commit page shows the mode used and any fallback. [Geometry priors](reconstruction-notes.md#optional-geometry-priors)
 
 ## Local and Modal jobs
 

@@ -739,8 +739,8 @@ function makeAddForm(c, placeName, current, after, local) {
   const name = h("input", { name: "commit", autocomplete: "off", spellcheck: "false", maxlength: 64, placeholder: "desk-2" });
   const file = h("input", { type: "file", name: "video", accept: "video/*" });
   const priors = h("select", { name: "priors" },
-    h("option", { value: "none" }, "Standard"),
-    h("option", { value: "depth" }, "Depth priors"),
+    h("option", { value: "depth", selected: true }, "Depth priors (default)"),
+    h("option", { value: "none" }, "Standard (camera-solve points only)"),
     h("option", { value: "walls" }, "Depth + wall refinement"),
   );
   const diff = h("input", { type: "checkbox", name: "diff", checked: true });
