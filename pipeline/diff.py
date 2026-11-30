@@ -389,6 +389,34 @@ def camera_centres(scene: TrainingScene) -> np.ndarray:
     return -np.einsum("ikj,ik->ij", w2c[:, :3, :3], w2c[:, :3, 3])
 
 
+def region_evidence(
+    groups: list[dict],
+    xyz: np.ndarray,
+    kept: np.ndarray,
+    own: Evidence,
+    opacity: np.ndarray,
+    g: GaussianArrays,
+    s: DiffSettings,
+) -> None:
+    """Adds to each region what its own video says about it: the median number of own views that
+    judged its Gaussians and that put them on the surface, their mean opacity and median largest
+    scale. For telling real objects from haze the other video sees through (bedroom 2026-12-01: a
+    20,700-Gaussian removed region in both the change and the no-change diff). Diagnostics only."""
+    xyz = np.asarray(xyz, dtype=np.float64)
+    j = margin_index(s.real_margin)
+    big = np.exp(np.asarray(g.scales, dtype=np.float64).max(axis=1))
+    for group in groups:
+        lo, hi = np.asarray(group["box_min"]), np.asarray(group["box_max"])
+        with np.errstate(invalid="ignore"):
+            m = kept & ((xyz >= lo) & (xyz <= hi)).all(axis=1)
+        if not m.any():
+            continue
+        group["own_views"] = float(np.median(own.views[m]))
+        group["own_on_views"] = float(np.median(own.on[m, j]))
+        group["opacity"] = float(np.mean(opacity[m]))
+        group["scale"] = float(np.median(big[m]))
+
+
 def filmed_box(
     scenes: list[TrainingScene], quantile: float, pad: float, camera_reach: float = 0.0
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -642,6 +670,8 @@ def diff_commits(
     added_stats: dict = {}
     removed, removed_groups = keep_clusters(x_old, lab_old == REMOVED, loose_old, lo, hi, s, removed_stats)
     added, added_groups = keep_clusters(x_new, lab_new == REMOVED, loose_new, lo, hi, s, added_stats)
+    region_evidence(removed_groups, x_old, removed, own_old, a_old, older, s)
+    region_evidence(added_groups, x_new, added, own_new, a_new, newer, s)
     unfilmed = (lab_old == UNFILMED) & ~removed & ~float_old
     finite_old = np.isfinite(np.asarray(x_old)).all(axis=1)
     finite_new = np.isfinite(np.asarray(x_new)).all(axis=1)
