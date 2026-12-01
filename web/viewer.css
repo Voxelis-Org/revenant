@@ -123,6 +123,57 @@
   color: var(--rv-err);
 }
 
+.rv-msg-text {
+  margin: 0;
+}
+
+/* Retry, the other file and the check sheets after a failed 3D view (viewer.js failView). */
+.rv-msg-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+  white-space: normal;
+}
+
+.rv-msg-actions[hidden] {
+  display: none;
+}
+
+.rv-msg-action,
+.rv-big-close {
+  padding: 5px 10px;
+  background: var(--rv-well);
+  border: 1px solid var(--rv-line-strong);
+  border-radius: 6px;
+  color: var(--rv-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.rv-msg-action:hover,
+.rv-big-close:hover {
+  background: var(--rv-hover);
+}
+
+.rv-msg-action:focus-visible,
+.rv-big-close:focus-visible,
+.rv-strip img:focus-visible,
+.rv-stage:focus-visible {
+  outline: 2px solid var(--rv-accent);
+  outline-offset: 2px;
+}
+
+/* Spoken only: what the stage is loading, showing or failed to show. */
+.rv-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .rv-big {
   position: absolute;
   inset: 24px;
@@ -146,6 +197,12 @@
   font-size: 12px;
   color: var(--rv-dim);
   text-align: center;
+}
+
+.rv-big-close {
+  position: absolute;
+  top: 8px;
+  right: 8px;
 }
 
 /* --- panel --- */

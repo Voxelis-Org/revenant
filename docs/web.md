@@ -32,6 +32,7 @@ five for Modal.
 
 - **Orbit** supports drag, pan, and zoom. **Walk** looks around in place and adds movement buttons on touch screens.
 - Focus the viewer, then use WASD or arrows to move, Q / E for height, or Space to play and pause. Scrub the camera path or jump to a **Check-sheet camera** when the recorded solve matches the diff.
+- A failed file, splat library or WebGL context shows **Retry** (and the viewing copy or check sheets when there are any); arrow keys move between diff tabs. [Live viewer](live-viewer.md)
 
 ## Export evidence
 

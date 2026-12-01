@@ -1,7 +1,7 @@
 """The web app's files (web/, docs/web.md) as `revenant serve` sends them.
 
 The WSGI app is called directly with hand-built environs, as in test_api_app.py: no socket, no
-browser, no network. The JavaScript itself is checked by `node --check` and by hand in a browser.
+browser, no network. The live viewer's behaviour runs under Node in test_viewer_live.py (tests/js/).
 """
 
 from __future__ import annotations
