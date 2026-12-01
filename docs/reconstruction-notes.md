@@ -103,6 +103,8 @@ densification thresholds.
 - `holdout_every N` (`--train-option holdout_every=8`) keeps every N-th image out of training
   and scores it at the end: PSNR raw and after a colour fit, and SSIM, in `train.json`. Off by
   default, since a held-out image does not train the splat.
+  To compare two runs' scores, check first that both used the same capture, camera solve and
+  held-out images with `scripts/benchmark.py` ([benchmark notes](benchmark.md)).
 - Normal losses on frames with depth priors (T10; Voxelis-Kiroween values, omnisplat code), built
   2026-12-01 and **off by default** because they have never run on a GPU: the splats' rendered
   normals (each splat's shortest axis, a second render pass) against the prior normals,
