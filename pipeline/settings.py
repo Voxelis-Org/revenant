@@ -151,6 +151,32 @@ class WallSettings:
     min_score_gain: float = 0.02  # proposed NCC gain required in both source groups
     max_reprojection_error: float = 0.15  # Voxelis depth consistency for source views
     budget_s: float = 180.0  # proposed bounded CPU wall pass before training
+    # Cross-frame stages, Voxelis-Kiroween walls as merged on 2026-12-01 (PR #22, `[walls]`)
+    cross_frame: bool = True  # run pipeline/walls_crossframe.py after the patch search
+    neighbour_window: int = 24  # Voxelis neighbour_window (picks)
+    neighbour_frames: int = 12  # Voxelis neighbour_frames
+    fuse_tolerance: float = 0.10  # Voxelis fuse_tolerance
+    fuse_min_values: int = 3  # Voxelis fuse_min_values, the own depth included
+    agree_tolerance: float = 0.03  # Voxelis agree_tolerance
+    agree_min_frames: int = 2  # Voxelis agree_min_frames
+    correction_tolerance: float = 0.03  # Voxelis correction_tolerance (|ln z|)
+    despeckle_window: int = 5  # Voxelis despeckle_window
+    despeckle_min_valid: int = 9  # Voxelis despeckle_min_valid
+    despeckle_tolerance: float = 0.03  # Voxelis despeckle_tolerance
+    tukey_constant: float = 4.685  # Voxelis tukey_constant
+    tukey_iterations: int = 10  # Voxelis tukey_iterations
+    plane_merge_degrees: float = 3.0  # Voxelis plane_merge_degrees
+    plane_merge_offset: float = 0.015  # Voxelis plane_merge_offset (share of facet distance)
+    plane_min_frames: int = 3  # Voxelis plane_min_frames
+    plane_min_share: float = 0.01  # Voxelis plane_min_share
+    plane_sample: int = 4096  # proposed cap on points per facet in the world-plane fits
+    flatten_degrees: float = 10.0  # Voxelis flatten_degrees
+    flatten_tolerance: float = 0.03  # Voxelis flatten_tolerance
+    flatten_min_share: float = 0.90  # Voxelis flatten_min_share
+    scale_min_points: int = 10  # Voxelis scale_min_points
+    fallback_max_sparse_error: float = 0.10  # Voxelis fallback_max_sparse_error
+    point_min_points: int = 10  # Voxelis point_min_points
+    point_max_offset: float = 0.03  # Voxelis point_max_offset (signed median ln)
 
 
 @dataclass(frozen=True)

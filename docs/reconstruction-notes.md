@@ -131,8 +131,14 @@ planar patches without crossing depth or normal discontinuities, fits inverse de
 camera rays, then tests nearby plane depths by projecting them into other frames. It compares the
 same visible pixels at the old and proposed depth. The proposal needs to improve agreement on
 high-pass image detail in two independent groups of views. Accepted patches preserve their
-original pixel coverage and move within a bounded depth range. If the wall pass finds no reliable
-correction, training uses the fitted depth. If no fitted depth is available, a commit uses SfM.
+original pixel coverage and move within a bounded depth range. Then the cross-frame stages from Voxelis's walls step (merged
+2026-12-01) run on every frame (`pipeline/walls_crossframe.py`). The frames with an accepted patch
+count as trusted. Each trusted frame is fused with its trusted neighbours (median of ln z within
+10 %). Planes seen in at least three frames become world planes. Every frame is corrected toward the
+depth its trusted neighbours agree on, which also fills holes. Planar regions that lie within 3 % of
+a world plane are flattened onto it, and lone spikes are despeckled. A frame whose result sits more
+than 3 % nearer or farther than its own camera-solve points keeps its plain depth prior. If the wall
+pass changes no frame, training uses the fitted depth. If no fitted depth is available, a commit uses SfM.
 
 Training seeds up to 300,000 coloured Gaussians (was 4,096) from the accepted depth and fades out a
 robust rendered-depth loss during training. The train report shows the requested and applied
