@@ -143,15 +143,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     except SystemExit as exc:  # usage line already printed to stderr (1.8)
         return exc.code if isinstance(exc.code, int) else EXIT_USAGE
 
-    paid = args.command in ("commit", "diff")
+    job_command = args.command in ("commit", "diff")
+    serve_command = args.command in ("serve", "gui")
     try:
-        with _terminate_as_interrupt(paid):
+        with _terminate_as_interrupt(job_command or serve_command):
             return _dispatch(args)
     except (UsageError, OSError, ToolFailure) as exc:
         print(str(exc), file=sys.stderr)
         return EXIT_USAGE
     except KeyboardInterrupt:
-        if not paid:
+        if not job_command:
             raise
         print(INTERRUPTED, file=sys.stderr)
         return EXIT_INTERRUPTED
@@ -159,14 +160,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 @contextmanager
 def _terminate_as_interrupt(active: bool) -> Iterator[None]:
-    """While a commit or diff runs, SIGTERM and SIGHUP raise KeyboardInterrupt, as Ctrl-C does.
-
-    Python's default for those signals ends the process at once, so the `app.run()` blocks in
-    infra/modal/client.py never exit and their ephemeral Modal apps (a training on an H100) keep
-    running with nobody waiting for them; four did on 2026-12-01 after a batch was stopped. As an
-    interrupt the blocks unwind and Modal stops the apps. Later TERM/HUP signals are ignored so
-    that cleanup can finish; SIGKILL still ends the process."""
-    signals = [s for s in (getattr(signal, "SIGTERM", None), getattr(signal, "SIGHUP", None)) if s is not None]
+    """Unwind CLI jobs and the server on termination, allowing cleanup after the first signal."""
+    signals = [signal.SIGINT, signal.SIGTERM]
+    if hasattr(signal, "SIGHUP"):
+        signals.append(signal.SIGHUP)
     if not active or threading.current_thread() is not threading.main_thread():
         yield
         return

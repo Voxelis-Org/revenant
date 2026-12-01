@@ -900,6 +900,33 @@ def test_an_interrupt_is_recorded_and_the_next_run_resumes(tmp_path: Path) -> No
     assert read_json(paths.report)["run_ids"] == [report["run_id"]]
 
 
+@pytest.mark.parametrize("interrupted_step", ["clean", "check"])
+def test_interrupted_postprocessing_records_the_failed_step(tmp_path: Path, interrupted_step: str) -> None:
+    video, outputs = make_video(tmp_path / "in"), tmp_path / "outputs"
+    paths = run_paths(outputs, COMMIT)
+
+    class InterruptedRunner(InProcessChildRunner):
+        def run(self, step: str, run_root: Path, simulated: bool) -> int:
+            if step == interrupted_step:
+                raise KeyboardInterrupt
+            return super().run(step, run_root, simulated)
+
+    modal = ResumableModal()
+    settings = Settings(check=CheckSettings(min_gaussians=100))
+    tools, _ = full_tools(modal, child_runner=InterruptedRunner(settings=settings))
+    with pytest.raises(KeyboardInterrupt):
+        commit(video, outputs, tools, env=APPROVED, settings=settings)
+    report = read_json(paths.report)
+    assert report["failure"] == {"stage": interrupted_step, "description": "interrupted"}
+    step = read_json(paths.step_report(interrupted_step))
+    assert step["status"] == "failed" and step["error"]["type"] == "KeyboardInterrupt"
+    assert step["video_sha256"] == report["video_sha256"]
+
+    tools, _ = full_tools(modal)
+    assert commit(video, outputs, tools, env=APPROVED, settings=settings).exit_code == 0
+    assert modal.methods.count("train") == 1
+
+
 def test_other_settings_or_a_completed_commit_train_again(tmp_path: Path) -> None:
     video, outputs = make_video(tmp_path / "in"), tmp_path / "outputs"
     paths = run_paths(outputs, COMMIT)

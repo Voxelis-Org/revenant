@@ -451,10 +451,16 @@ class _Run:
         start = self.clock()
         self.report.steps[step] = StepRecord(ran=True)
         simulated = self.simulated or bool(getattr(self.raw_child_runner, "simulated", False))
+        interrupted = None
         try:
             code = self.child_runner.run(step, self.paths.root, simulated)
+        except KeyboardInterrupt as exc:
+            interrupted = exc
+            raise
         finally:
             self.report.steps[step].seconds = max(0.0, self.clock() - start)
+            if interrupted is not None:
+                self.record_child_failure(step, simulated, interrupted)
         data = read_step_report(self.paths, step)
         if data is not None and data.get("video_sha256") == self.sha:
             self.child_simulated |= bool(data.get("simulated"))
@@ -466,11 +472,17 @@ class _Run:
         # A child that exited 70, was killed or left no report: the parent records it (design).
         how = f"was killed by signal {-code}" if code < 0 else f"exited with code {code}"
         exc = RuntimeError(f"the {step} child process {how}")
-        report = new_step_report(step, simulated, video_sha256=self.sha)
-        report.counts["exit_code"] = code
-        finish_step_report(report, status="failed", seconds=self.report.steps[step].seconds or 0.0, error=exc)
-        write_step_report(self.paths, report)
+        self.record_child_failure(step, simulated, exc, exit_code=code)
         raise exc
+
+    def record_child_failure(
+        self, step: str, simulated: bool, error: BaseException, *, exit_code: int | None = None
+    ) -> None:
+        report = new_step_report(step, simulated, video_sha256=self.sha)
+        if exit_code is not None:
+            report.counts["exit_code"] = exit_code
+        finish_step_report(report, status="failed", seconds=self.report.steps[step].seconds or 0.0, error=error)
+        write_step_report(self.paths, report)
 
 
 class _DownloadMismatch(Exception):

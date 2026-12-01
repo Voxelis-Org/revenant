@@ -64,7 +64,12 @@ class Launcher(Protocol):
 
 
 class SubprocessLauncher:
-    """Runs `python -m pipeline.cli <args>` and waits; stdout and stderr both go to `log_path`."""
+    """Runs one CLI job at a time and forwards a shutdown signal to the active child."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._child: subprocess.Popen | None = None
+        self._closed = False
 
     def command(self, args: Sequence[str]) -> list[str]:
         return [sys.executable, "-m", "pipeline.cli", *args]
@@ -73,16 +78,33 @@ class SubprocessLauncher:
         log_path = Path(log_path)
         log_path.parent.mkdir(parents=True, exist_ok=True)
         with open(log_path, "wb") as log:
-            done = subprocess.run(
-                self.command(args),
-                cwd=cwd,
-                env=dict(env),
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                stdin=subprocess.DEVNULL,
-                check=False,
-            )
-        return done.returncode
+            with self._lock:
+                if self._closed:
+                    log.write((STOPPED_ERROR + "\n").encode())
+                    return 130
+                child = subprocess.Popen(
+                    self.command(args),
+                    cwd=cwd,
+                    env=dict(env),
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                    stdin=subprocess.DEVNULL,
+                    start_new_session=os.name == "posix",
+                )
+                self._child = child
+            try:
+                with child:
+                    return child.wait()
+            finally:
+                with self._lock:
+                    self._child = None
+
+    def interrupt(self) -> None:
+        """Send SIGTERM to the child on POSIX and prevent any further launches."""
+        with self._lock:
+            if not self._closed and self._child is not None:
+                self._child.terminate()
+            self._closed = True
 
 
 def _random_hex() -> str:
@@ -341,7 +363,7 @@ class JobQueue:
         """Run the oldest queued job in this thread and return its final record; None when none is queued."""
         with self._run_lock:
             with self._lock:
-                if not self._queue:
+                if self._stopping or not self._queue:
                     return None
                 job = self._jobs[self._queue.popleft()]
                 started = float(self._clock())
@@ -412,18 +434,22 @@ class JobQueue:
     def start(self) -> None:
         """Start the one worker thread (no-op while it runs). It runs queued jobs in order."""
         with self._lock:
-            self._stopping = False
             if self._worker is not None and self._worker.is_alive():
                 return
+            self._stopping = False
             self._worker = threading.Thread(target=self._work, name="revenant-jobs", daemon=True)
             self._worker.start()
 
-    def stop(self, timeout: float | None = 5) -> bool:
-        """Ask the worker to stop after its current job and wait up to `timeout`; True once it has ended."""
+    def stop(self, timeout: float | None = 5, *, interrupt_running: bool = False) -> bool:
+        """Stop after the current job, or interrupt it for shutdown. Return True once the worker ends."""
         with self._lock:
             self._stopping = True
             self._wake.notify_all()
             worker = self._worker
+        if interrupt_running:
+            interrupt = getattr(self._launcher, "interrupt", None)
+            if interrupt is not None:
+                interrupt()
         if worker is None:
             return True
         worker.join(timeout)

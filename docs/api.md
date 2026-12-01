@@ -184,6 +184,9 @@ paths without a dot); without it `/` answers `{"api": "/api/v1"}`.
 **`api/server.py`**: `serve(root, port, max_jobs, env) -> int`, a threading `wsgiref` server on
 127.0.0.1; `revenant serve` calls it. It binds the port before building the JobQueue, so a second
 server on a busy port exits 1 without marking the first one's jobs failed.
+On POSIX, Ctrl-C, SIGTERM and SIGHUP stop the server and forward SIGTERM to its active job.
+The server waits up to 30 seconds for the child to finish cleanup and save its status. Queued
+jobs are marked failed when the server next starts and can then be submitted again.
 
 `scripts/view.py` (the developer preview) now reads reports and camera solves through
 `api.store`.
