@@ -17,7 +17,7 @@ from pipeline.errors import ToolFailure, UsageError
 from pipeline.fsutil import atomic_write_json, file_lock, reset_dir, sha256_file
 from pipeline.paths import COMMIT_NAME, NAME_JOIN, diff_dir, outputs_root, run_paths
 from pipeline.project import OUTPUTS_ENV, Project, find_project, init_project
-from pipeline.reports import read_report
+from pipeline.reports import Report, read_report, utc_now, write_report
 from pipeline.run import FolderState, RunRequest, folder_state, run_commit
 from pipeline.settings import DEFAULT_PRESET, PRESETS, PRIOR_MODES, parse_train_options, preset_settings
 from pipeline.spend_gate import ENV_VAR, approved
@@ -361,6 +361,9 @@ def _remote_cameras(video: Path, name: str, root: Path, frame_cap: int) -> int |
     from infra.modal.client import remote_cameras
 
     paths.root.mkdir(parents=True, exist_ok=True)
+    if read_report(paths) is None:
+        # Keep the video's identity even if the download or a later reset of reports/ is interrupted.
+        write_report(paths, Report(name, video.name, sha, started_at=utc_now()))
     for folder in (paths.frames, paths.match, paths.colmap, paths.scene, paths.reports):
         reset_dir(paths.root, folder)
     code, out, err = remote_cameras(video, name, sha, paths.root, frame_cap)

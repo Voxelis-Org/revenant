@@ -333,17 +333,23 @@ class _Run:
                 raise StageError(
                     "train", f"could not check Modal training run {candidate} ({type(exc).__name__})", ADVICE_DOWNLOAD
                 ) from exc
+        verified_download = False
         if finished is not None:
             run_id = candidate
             resumed = (f"resumed run {run_id}: its training had already finished on Modal",)
+            try:
+                verified_download = sha256_file(inside(paths.root, paths.trained)) == finished.sha256
+            except OSError:
+                pass  # missing or unreadable; download it again
         else:
             run_id = new_run_id(self.report.run_ids, datetime.now(UTC), secrets.token_hex(3))
             self.report.run_ids = [*self.report.run_ids, run_id]
         self.report.run_id = run_id
         self.write_report()  # the run id is recorded before the upload (10.6)
         # Stale results of an earlier run go first, so a failed train leaves no trained.ply (11.8).
+        if not verified_download:
+            inside(paths.root, paths.trained).unlink(missing_ok=True)
         stale_files = (
-            paths.trained,
             paths.clean,
             paths.clean_view,
             *(paths.step_report(s) for s in ("train", "clean", "check")),
@@ -351,7 +357,7 @@ class _Run:
         for stale in stale_files:
             inside(paths.root, stale).unlink(missing_ok=True)
 
-        self.train_step(run_id, modal=modal, finished=finished)
+        self.train_step(run_id, modal=modal, finished=finished, verified_download=verified_download)
         clean = self.child_step("clean")
         self.report.trained_gaussians = clean.get("input")
         self.report.cleaned_gaussians = clean.get("kept")
@@ -373,9 +379,15 @@ class _Run:
             f"report: {paths.report.absolute()}",
         )
 
-    def train_step(self, run_id: str, modal: object | None = None, finished: TrainCallResult | None = None) -> None:
-        """Train on Modal (or locally), or with `finished`, take the result of a training of this
-        run that already finished on Modal, and download the splat either way."""
+    def train_step(
+        self,
+        run_id: str,
+        *,
+        modal: object | None,
+        finished: TrainCallResult | None,
+        verified_download: bool,
+    ) -> None:
+        """Train or resume the run, downloading the splat if a verified copy is unavailable."""
         paths, commit = self.paths, self.req.commit_name
         start = self.clock()
         self.report.steps["train"] = StepRecord(ran=True)
@@ -418,6 +430,9 @@ class _Run:
                 "downloaded_sha256": None,
                 "resumed": finished is not None,
             }
+            if verified_download:
+                step.counts.update(downloaded_sha256=result.sha256, download_reused=True)
+                return
             digest = hashlib.sha256()
             try:
                 with atomic_open(paths.trained) as f:

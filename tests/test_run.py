@@ -901,7 +901,10 @@ def test_an_interrupt_is_recorded_and_the_next_run_resumes(tmp_path: Path) -> No
 
 
 @pytest.mark.parametrize("interrupted_step", ["clean", "check"])
-def test_interrupted_postprocessing_records_the_failed_step(tmp_path: Path, interrupted_step: str) -> None:
+@pytest.mark.parametrize("damage_download", [False, True])
+def test_interrupted_postprocessing_records_the_failed_step(
+    tmp_path: Path, interrupted_step: str, damage_download: bool
+) -> None:
     video, outputs = make_video(tmp_path / "in"), tmp_path / "outputs"
     paths = run_paths(outputs, COMMIT)
 
@@ -922,9 +925,15 @@ def test_interrupted_postprocessing_records_the_failed_step(tmp_path: Path, inte
     assert step["status"] == "failed" and step["error"]["type"] == "KeyboardInterrupt"
     assert step["video_sha256"] == report["video_sha256"]
 
+    if damage_download:
+        paths.trained.write_bytes(b"damaged local copy")
     tools, _ = full_tools(modal)
     assert commit(video, outputs, tools, env=APPROVED, settings=settings).exit_code == 0
     assert modal.methods.count("train") == 1
+    assert modal.methods.count("download_splat") == (2 if damage_download else 1)
+    counts = read_json(paths.step_report("train"))["counts"]
+    assert counts.get("download_reused", False) == (not damage_download)
+    assert counts["downloaded_sha256"] == counts["sha256"] == sha256_file(paths.trained)
 
 
 def test_other_settings_or_a_completed_commit_train_again(tmp_path: Path) -> None:

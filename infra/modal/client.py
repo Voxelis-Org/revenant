@@ -25,6 +25,8 @@ from typing import BinaryIO
 
 from pipeline.paths import cameras_job_id, run_paths, volume_run_dir
 from pipeline.reports import SHA256_HEX, read_report
+from pipeline.run import SCENE_FILES
+from pipeline.settings import FrameSettings
 from pipeline.splat_view import view_name
 from pipeline.tools import TrainCallResult
 
@@ -248,37 +250,107 @@ def _download(volume: object, remote: PurePosixPath, local: Path) -> None:
             f.write(chunk)
 
 
+def _camera_report(volume: object, path: PurePosixPath, video_sha256: str, status: str) -> dict | None:
+    try:
+        report = json.loads(_read_all(volume, path))
+    except (FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    if isinstance(report, dict) and report.get("video_sha256") == video_sha256 and report.get("status") == status:
+        return report
+    return None
+
+
+def _cached_camera_files(
+    volume: object, prefix: PurePosixPath, video_sha256: str, frame_cap: int
+) -> list[PurePosixPath] | None:
+    """Find a completed camera solve with its original frames and both COLMAP models."""
+    summary = _camera_report(volume, prefix / "report.json", video_sha256, "cameras_done")
+    if summary is None or summary.get("commit_name") != prefix.name:
+        return None
+    frames = _camera_report(volume, prefix / "reports" / "frames.json", video_sha256, "success")
+    settings = frames.get("settings") if frames is not None else None
+    if not isinstance(settings, dict) or settings.get("frame_cap") != frame_cap:
+        return None
+    cameras = _camera_report(volume, prefix / "reports" / "cameras.json", video_sha256, "success")
+    if cameras is None or cameras.get("completed") is not True:
+        return None
+    counts = cameras.get("counts")
+    solve_check = counts.get("solve_check") if isinstance(counts, dict) else None
+    dropped = solve_check.get("dropped", 0) if isinstance(solve_check, dict) else 0
+    selected = summary.get("selected_frames")
+    if type(selected) is not int or type(dropped) is not int or not 0 <= dropped < selected:
+        return None
+
+    try:
+        files = _volume_files(volume, prefix)
+    except FileNotFoundError:
+        return None
+    names = {rel.as_posix() for rel in files}
+    required = {"report.json", "reports/frames.json", "reports/cameras.json"}
+    required.update(f"{folder}/{name}" for folder in ("scene/sparse/0", "colmap/solved") for name in SCENE_FILES)
+    if not required <= names:
+        return None
+    picked = {rel.name for rel in files if rel.parent.as_posix() == "frames"}
+    matched = {rel.name for rel in files if rel.parent.as_posix() == "match"}
+    placed = {rel.name for rel in files if rel.parent.as_posix() == "scene/images"}
+    if (
+        not placed
+        or not placed <= picked
+        or picked != matched
+        or len(picked) != selected - dropped  # solve check removes dropped originals and their matching copies
+        or len(placed) != summary.get("kept_images")
+    ):
+        return None
+    return files
+
+
 def remote_cameras(
     video: Path, commit_name: str, video_sha256: str, run_root: Path, frame_cap: int | None = None
 ) -> tuple[int, list[str], list[str]]:
-    """Upload the video, run probe + frames + cameras on Modal (at most `frame_cap` frames; the
-    default FrameSettings when None), and download the Run_Folder's reports, scene, original and
-    grey frames, solved model and logs into the local Run_Folder."""
+    """Reuse or run frames and cameras on Modal, then download the completed scene and reports."""
     import infra.modal.app as modal_app
 
     job = cameras_job_id(video_sha256)
     remote = volume_run_dir(commit_name, job)
-    name = video.name if _SAFE_NAME.fullmatch(video.name) else "video" + "".join(video.suffixes[-1:])
-    with modal_app.runs_volume.batch_upload(force=True) as batch:
-        batch.put_file(str(video), str(remote / "video" / name))
-    with _run_app(modal_app.app):
-        out = modal_app.cameras_step.remote(commit_name, job, name, frame_cap)
     prefix = remote / "outputs" / commit_name
-    wanted = ("report.json", "reports/", "scene/", "frames/", "match/", "colmap/solved/", "colmap/logs/", "logs/")
-    files = [
-        rel
-        for rel in _volume_files(modal_app.runs_volume, prefix)
-        if any(rel.as_posix() == w or rel.as_posix().startswith(w) for w in wanted)
-    ]
-    # One request per file: run several at once (about 300 small files per commit). The reports
-    # come last, so a download cut short never leaves a Run_Folder that looks finished.
-    last = [r for r in files if r.as_posix() == "report.json" or r.as_posix().startswith("reports/")]
-    first = [r for r in files if r not in last]
+    volume = modal_app.runs_volume
+    cap = FrameSettings().frame_cap if frame_cap is None else frame_cap
+    files = _cached_camera_files(volume, prefix, video_sha256, cap)
+    if files is None:
+        name = video.name if _SAFE_NAME.fullmatch(video.name) else "video" + "".join(video.suffixes[-1:])
+        with volume.batch_upload(force=True) as batch:
+            batch.put_file(str(video), str(remote / "video" / name))
+        with _run_app(modal_app.app):
+            out = modal_app.cameras_step.remote(commit_name, job, name, frame_cap)
+        if int(out["exit_code"]) == 0:
+            files = _cached_camera_files(volume, prefix, video_sha256, cap)
+            if files is None:
+                return 1, [], ["cameras: Modal returned an incomplete solve. Run the same command to try again."]
+        else:
+            files = _volume_files(volume, prefix)
+    else:
+        out = {"exit_code": 0, "stdout": [], "stderr": []}
+
+    root = Path(run_root)
+
+    def download(rel: PurePosixPath) -> None:
+        _download(volume, prefix / rel, root / rel)
+
+    # The camera step report makes the local folder reusable. Publish it only after all
+    # payload and other reports have been downloaded.
+    payload_dirs = ("scene/", "frames/", "match/", "colmap/solved/", "colmap/logs/", "logs/")
+    payload = [rel for rel in files if rel.as_posix().startswith(payload_dirs)]
     with ThreadPoolExecutor(max_workers=8) as pool:
-        list(pool.map(lambda rel: _download(modal_app.runs_volume, prefix / rel, Path(run_root) / rel), first))
-    for rel in sorted(last, key=lambda r: r.as_posix() == "report.json"):
-        _download(modal_app.runs_volume, prefix / rel, Path(run_root) / rel)
-    local_report = str((Path(run_root) / "report.json").absolute())
+        list(pool.map(download, payload))
+    cameras_report = PurePosixPath("reports/cameras.json")
+    for rel in files:
+        if rel.parent.as_posix() == "reports" and rel != cameras_report:
+            download(rel)
+    for rel in (PurePosixPath("report.json"), cameras_report):
+        if rel in files:
+            download(rel)
+
+    local_report = str((root / "report.json").absolute())
 
     def local(line: str) -> str:  # the container's report path means nothing on this machine
         return f"report: {local_report}" if line.startswith("report: ") else line

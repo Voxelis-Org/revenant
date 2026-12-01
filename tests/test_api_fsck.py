@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from shutil import rmtree
 
 import pytest
 
@@ -13,6 +14,8 @@ from api import fsck
 from tests.test_api_mcp import snapshot
 
 RUN_A, RUN_B = "20261121-083315-a0a434", "20261120-181614-9ed048"
+RUN_REPEAT = "20261125-000000-abc123"
+IDENTITY = [[int(row == column) for column in range(4)] for row in range(4)]
 DEAD_PID = 999_999_999  # no such process
 
 
@@ -284,6 +287,109 @@ def test_diff_files_and_views(tmp_path: Path) -> None:
         "warning missing-view a__b",
     ]
     assert "--views 3" in found(report, "missing-view")[0].fix
+
+
+def make_repeat_diff(root: Path, backend: str = "modal") -> tuple[Path, Path]:
+    healthy(root)
+    make_commit(root, "repeat", run_id=RUN_REPEAT)
+    make_place(root, "desk", ["a", "b", "repeat"])
+    repeat = {
+        "commit": "repeat",
+        "run_id": RUN_REPEAT,
+        "reg_id": "repeat-alignment",
+        "matrix": IDENTITY,
+        "joint_to_older": IDENTITY,
+    }
+    reg = {
+        "ok": True,
+        "placed": 20,
+        "older_run": RUN_A,
+        "newer_run": RUN_REPEAT,
+        **{key: repeat[key] for key in ("reg_id", "matrix", "joint_to_older")},
+    }
+    placed = {"reg_id": reg["reg_id"]}
+    alignment = make_diff(root, "a", "repeat", newer_run=RUN_REPEAT, backend=backend, registration=reg, placed=placed)
+    write_json(alignment / "registration.json", reg)
+    write_json(alignment / "placed.json", placed)
+    if backend == "local":
+        write_json(alignment / "_local" / "placed.json", placed)
+        clean = alignment / "_local" / "placed" / "clean.ply"
+        sparse = clean.parent / "scene" / "sparse" / "0"
+        sparse.mkdir(parents=True)
+        for name in ("cameras.bin", "images.bin", "points3D.bin"):
+            (sparse / name).touch()
+        clean.write_bytes(ply(2))
+    diff = root / "_diffs" / "a__b"
+    report = diff / "report.json"
+    write_json(report, {**json.loads(report.read_text()), "backend": backend, "repeat_before": repeat})
+    return diff, alignment
+
+
+@pytest.mark.parametrize("backend", ["modal", "local"])
+def test_repeat_diff_rerun_hints_preserve_the_capture_and_backend(tmp_path: Path, backend: str) -> None:
+    diff, _ = make_repeat_diff(tmp_path, backend)
+    assert fsck.check(tmp_path).findings == []
+
+    (diff / "diff.ply").unlink()
+    (diff / "views" / "000087.png").unlink()
+    report = fsck.check(tmp_path)
+    local_flag = " --local" if backend == "local" else ""
+    command = f"revenant diff a b{local_flag} --repeat-before repeat"
+    assert f"`{command}`" in found(report, "missing-diff-file")[0].fix
+    assert f"`{command} --views 3`" in found(report, "missing-view")[0].fix
+    assert ("spends Modal" in found(report, "missing-view")[0].fix) == (backend == "modal")
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_diff_detects_an_unavailable_or_retrained_repeat(tmp_path: Path, missing: bool) -> None:
+    make_repeat_diff(tmp_path)
+    if missing:
+        rmtree(tmp_path / "repeat")
+        finding_code = "diff-missing-repeat"
+    else:
+        report = tmp_path / "repeat" / "report.json"
+        write_json(report, {**json.loads(report.read_text()), "run_id": "20261125-000000-a0a434"})
+        finding_code = "stale-repeat"
+    (finding,) = found(fsck.check(tmp_path), finding_code)
+    assert finding.id == "a__b"
+    assert "revenant diff a repeat" in finding.fix and "revenant diff a b --repeat-before repeat" in finding.fix
+
+
+@pytest.mark.parametrize(
+    "change", ["missing-report", "other-backend", "new-registration", "missing-local-splat", "missing-local-model"]
+)
+def test_diff_detects_a_missing_or_superseded_repeat_placement(tmp_path: Path, change: str) -> None:
+    backend = "local" if change.startswith("missing-local") else "modal"
+    _, alignment = make_repeat_diff(tmp_path, backend)
+    summary = alignment / "report.json"
+    if change == "missing-report":
+        summary.unlink()
+    elif change == "other-backend":
+        write_json(summary, {**json.loads(summary.read_text()), "backend": "local"})
+    elif change == "new-registration":
+        # An interrupted Modal alignment writes registration.json before its public summary.
+        reg_path = alignment / "registration.json"
+        write_json(reg_path, {**json.loads(reg_path.read_text()), "reg_id": "superseded"})
+    elif change == "missing-local-splat":
+        (alignment / "_local" / "placed" / "clean.ply").unlink()
+    else:
+        (alignment / "_local" / "placed" / "scene" / "sparse" / "0" / "cameras.bin").unlink()
+    (finding,) = found(fsck.check(tmp_path), "stale-repeat-alignment")
+    assert finding.id == "a__b" and f"{backend} alignment" in finding.message
+    local_flag = " --local" if backend == "local" else ""
+    assert f"`revenant diff a repeat{local_flag}`" in finding.fix
+    assert f"`revenant diff a b{local_flag} --repeat-before repeat`" in finding.fix
+
+
+def test_diff_does_not_build_a_command_from_an_invalid_repeat_name(tmp_path: Path) -> None:
+    healthy(tmp_path)
+    report = tmp_path / "_diffs" / "a__b" / "report.json"
+    invalid_name = "../repeat; false"
+    write_json(report, {**json.loads(report.read_text()), "repeat_before": {"commit": invalid_name}})
+    (report.parent / "diff.ply").unlink()
+    findings = fsck.check(tmp_path)
+    assert found(findings, "bad-repeat-reference")[0].id == "a__b"
+    assert invalid_name not in found(findings, "missing-diff-file")[0].fix
 
 
 def test_unfinished_bad_and_mismatched_diff_reports(tmp_path: Path) -> None:

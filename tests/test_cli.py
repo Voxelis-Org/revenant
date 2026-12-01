@@ -300,6 +300,39 @@ def test_unknown_preset_is_a_usage_error(tmp_path: Path, _isolated: Path) -> Non
     assert not (_isolated / "desk").exists()
 
 
+def test_interrupted_remote_camera_download_preserves_video_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from infra.modal import client
+
+    video = _video(tmp_path / "input")
+    root = tmp_path / "outputs"
+    paths = cli.run_paths(root, "desk")
+    calls = []
+
+    def remote_cameras(clip: Path, name: str, sha: str, run_root: Path, frame_cap: int) -> tuple[int, list, list]:
+        report = json.loads(paths.report.read_text())
+        assert report["video_sha256"] == sha == cli.sha256_file(clip)
+        assert report["status"] is None and run_root == paths.root
+        calls.append(name)
+        if len(calls) == 1:
+            logs = run_root / "logs"
+            logs.mkdir()
+            (logs / "camera.log").write_text("partial download")
+            raise KeyboardInterrupt
+        return 0, [], []
+
+    monkeypatch.setattr(client, "remote_cameras", remote_cameras)
+    assert cli._remote_cameras(video, "desk", root, 150) == cli.EXIT_READY
+    assert not paths.root.exists()
+
+    monkeypatch.setattr(cli, "approved", lambda env: True)
+    with pytest.raises(KeyboardInterrupt):
+        cli._remote_cameras(video, "desk", root, 150)
+    assert cli._remote_cameras(video, "desk", root, 150) is None
+    assert calls == ["desk", "desk"]
+
+
 def test_remote_cameras_get_the_preset_frame_cap(
     tmp_path: Path, _isolated: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -178,8 +178,10 @@ Cut first: T10, T16, T19, T20. T11 can be a constant change without the CLI flag
 - **Modal capacity.** H100 and H200 workers were preempted once in this batch. Four orphaned
   trainings were stopped by hand on 2026-12-01. The CLI handles SIGTERM and SIGHUP like Ctrl-C,
   giving the Modal SDK time to disconnect. A retry can reuse finished training with matching
-  settings, including after repeated download failures. Cleanup and validation then run again.
-  Interruption and retries were tested on CPU with fakes. Live Modal shutdown is unverified.
+  settings, including after repeated download failures. It keeps a local download if its hash
+  still matches the Modal report. Cleanup and validation then run again. A retry can also download
+  a complete camera solve for the same video and frame cap. Interruption and retries were tested
+  on CPU with fakes. Live Modal shutdown is unverified.
 - **Diff threshold overfitting.** Tune on Bedroom A only, then check without retuning on Corridor
   and the lounge, and keep the no-change controls in every run.
 
