@@ -175,7 +175,15 @@ def _diff_summary(folder: Path, report: dict, older: str, newer: str) -> dict:
         "seconds": report.get("seconds"),
         "has_ply": (folder / "diff.ply").is_file(),
         "counts": {k: counts.get(k) for k in DIFF_COUNT_FIELDS},
+        "repeat_before": _repeat_name(report),
     }
+
+
+def _repeat_name(report: dict) -> str | None:
+    """The repeat capture a diff was checked against; None for two-capture diffs and old reports."""
+    rb = report.get("repeat_before")
+    name = rb.get("commit") if isinstance(rb, dict) else None
+    return name if isinstance(name, str) and COMMIT_NAME.fullmatch(name) else None
 
 
 def _names_other_pair(report: dict, older: str, newer: str) -> bool:

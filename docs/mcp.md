@@ -69,6 +69,21 @@ largest region's Gaussians and it sits well inside the filmed box. The text then
 Examples of every hint come from synthetic reports in `tests/test_api_history.py`, e.g.
 `Region 2 (added) may be region 1 moved rather than something new: their boxes overlap by 12% of the smaller box.`
 
+### Repeat captures
+
+A diff run with `--repeat-before <repeat>` (CLI, or `repeat_before` on `POST /diffs`, docs/api.md)
+records the repeat in its report. `change_summary` then carries `repeat`: `{"commit", "run_id",
+"reg_id", "rejected": {"removed", "added"}, "limitations"}`, where `rejected` counts the candidate
+Gaussians the repeat contradicted (null when the report does not say) and `limitations` lists
+what the repeat cannot vouch for: points it never observed, or saw only behind something, keep the
+two-capture verdict; it cannot find a change the two-capture diff missed; changed-appearance
+regions are not checked against it; and the report does not record which remaining regions it
+covered. `revenant show a..b` and `what_changed` print a "Checked against repeat capture" line and
+these limits; `revenant log` / `place_log` add one line under that diff; `list_places` gives the
+newest diff's `repeat_before` (a name or null). Reports without `repeat_before` (every diff before
+2026-12-01, and every two-capture diff) give `repeat: null` and read exactly as before. The
+headline never changes: the repeat only removes candidates before the regions are grouped.
+
 ## `revenant fsck`: git fsck for places
 
 `uv run revenant fsck [--verify-hashes] [--json] [--outputs DIR]` (code: `api/fsck.py`) reads
@@ -136,10 +151,10 @@ reviewed assets. MCP reads local run reports and check sheets from the configure
 
 | Tool | What the agent gets |
 |---|---|
-| `list_places` | places, their commits, the newest diff's headline; commits in no place; all diffs |
+| `list_places` | places, their commits, the newest diff's headline and repeat capture (`repeat_before`); commits in no place; all diffs |
 | `place_log` | the `revenant log` text and the same data as `structuredContent` |
 | `show_commit` | one commit, as `revenant show <commit>` |
-| `what_changed` | the `revenant show a..b` text and data; `include_views: true` adds up to 4 check sheets as JPEG images |
+| `what_changed` | the `revenant show a..b` text and data, with `repeat` provenance and limits for a repeat-checked diff; `include_views: true` adds up to 4 check sheets as JPEG images |
 | `check_sheet` | one check sheet, with its rings listed |
 | `capture_advice` | how to film a commit Revenant can place |
 

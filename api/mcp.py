@@ -513,7 +513,14 @@ class McpServer:
             latest = None
             if pair is not None:
                 s = history.change_summary(store.diff_report(self.root, *pair))
-                latest = {"older": pair[0], "newer": pair[1], "status": s["status"], "headline": s["headline"]}
+                repeat = (s["repeat"] or {}).get("commit")
+                latest = {
+                    "older": pair[0],
+                    "newer": pair[1],
+                    "status": s["status"],
+                    "headline": s["headline"],
+                    "repeat_before": repeat,
+                }
             places.append({**p, "latest_diff": latest})
         loose = [c["name"] for c in store.list_commits(self.root) if c["place"] is None]
         diffs = [{"older": d["older"], "newer": d["newer"], "status": d["status"]} for d in store.list_diffs(self.root)]
@@ -523,6 +530,9 @@ class McpServer:
             if p["latest_diff"]:
                 d = p["latest_diff"]
                 lines.append(f"    newest diff {d['older']}..{d['newer']}: {d['headline']}")
+                if d["repeat_before"]:
+                    note = f"checked against repeat capture {d['repeat_before']}; see what_changed for its limits"
+                    lines.append(f"    ({note})")
         if not places:
             lines.append("No places yet.")
         if loose:

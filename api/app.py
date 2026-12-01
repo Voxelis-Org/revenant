@@ -37,10 +37,13 @@ from api.common import (
     Conflict,
     Forbidden,
     NotFound,
+    RepeatIneligible,
     TooLarge,
     check_name,
 )
 from pipeline.fsutil import atomic_open, file_lock, inside
+from pipeline.paths import diff_dir
+from pipeline.repeat import RepeatRefused, repeat_candidates, repeat_placement
 from pipeline.settings import PRIOR_MODES
 
 API_PREFIX = ("api", "v1")
@@ -301,6 +304,7 @@ ROUTES: tuple[tuple[str, dict[str, str]], ...] = (
     ("diffs", {"GET": "list_diffs", "POST": "create_diff"}),
     ("diffs/{older}/{newer}", {"GET": "diff_report"}),
     ("diffs/{older}/{newer}/files/*", {"GET": "diff_file"}),
+    ("diffs/{older}/{newer}/repeat-candidates", {"GET": "repeat_candidates"}),
     ("jobs", {"GET": "list_jobs"}),
     ("jobs/{job_id}", {"GET": "get_job"}),
 )
@@ -506,17 +510,48 @@ class App:
     def list_diffs(self, req: Request, p: dict, rest: list) -> Response:
         return json_response({"diffs": store.list_diffs(self.root)})
 
+    def backend(self) -> str:
+        return "local" if getattr(self.jobs, "local", False) else "modal"
+
     def create_diff(self, req: Request, p: dict, rest: list) -> Response:
         body = json_body(req.environ)
         older, newer = check_name("older", body.get("older")), check_name("newer", body.get("newer"))
         if older == newer:
             raise BadRequest("a diff needs two different commits")
+        repeat = body.get("repeat_before")
+        if repeat is not None:
+            repeat = check_name("repeat_before", repeat)
+            if repeat in (older, newer):
+                raise BadRequest("repeat_before must be a third commit, not the older or newer one")
         for name in (older, newer):
             status = store.commit_summary(self.root, name)["status"]
             if status != "completed":
                 raise Conflict(f"{name} is not a completed commit (status: {status})")
+        if repeat is None:
+            self.jobs.check_can_submit()
+            return json_response(self.jobs.submit_diff(older, newer), 202)
+        try:
+            repeat_placement(self.root, older, newer, repeat, self.backend())
+        except RepeatRefused as exc:
+            raise RepeatIneligible(f"repeat capture {repeat} cannot be used ({exc.code}): {exc.message}") from None
         self.jobs.check_can_submit()
-        return json_response(self.jobs.submit_diff(older, newer), 202)
+        return json_response(self.jobs.submit_diff(older, newer, repeat=repeat), 202)
+
+    def repeat_candidates(self, req: Request, p: dict, rest: list) -> Response:
+        older, newer = check_name("older", p["older"]), check_name("newer", p["newer"])
+        try:
+            diff_dir(self.root, older, newer)  # refuses the same name twice and names holding "__"
+        except ValueError as exc:
+            raise BadRequest(str(exc)) from None
+        place = req.query.get("place", [None])[-1]
+        if place is not None:
+            names = store.read_place(self.root, check_name("place", place))["commits"]
+            names = [c["name"] for c in names]
+        else:
+            names = [c["name"] for c in store.list_commits(self.root)]
+        backend = self.backend()
+        candidates = repeat_candidates(self.root, older, newer, names, backend)
+        return json_response({"older": older, "newer": newer, "backend": backend, "candidates": candidates})
 
     def diff_report(self, req: Request, p: dict, rest: list) -> Response:
         older, newer = check_name("older", p["older"]), check_name("newer", p["newer"])

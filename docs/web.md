@@ -8,7 +8,7 @@ Run `revenant gui` in a [local project](local.md) to open it in your browser, or
 |---|---|
 | `/` | places, a form to create one (adopting finished commits), commits in no place, all diffs |
 | `/demo/index.html`, `/demo/3d/index.html` | the still and the interactive diff with two saved viewpoints |
-| `/p/<place>` | the timeline, oldest first: base, status, Gaussians, latest job, a diff chip between neighbours; forms to diff two commits and to add a commit (upload a video) |
+| `/p/<place>` | the timeline, oldest first: base, status, Gaussians, latest job, a diff chip between neighbours; forms to diff two commits (with an optional repeat capture of the older state; ineligible repeats are listed with the reason) and to add a commit (upload a video) |
 | `/c/<commit>` | the commit's splat in 3D, with its report, camera coverage advice and the number of splats discarded outside capture coverage |
 | `/d/<older>/<newer>` | the diff in 3D: added green, removed red, unfilmed grey |
 | `/review/index.html?older=<older>&newer=<newer>` | compare aligned check-sheet views and download an offline evidence file with a handoff note |

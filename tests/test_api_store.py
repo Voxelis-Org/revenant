@@ -322,6 +322,7 @@ def test_read_place_lists_diffs_between_its_commits_in_manifest_order(tmp_path: 
         "seconds": 12.5,
         "has_ply": True,
         "counts": COUNTS,
+        "repeat_before": None,
     }
     assert detail["diffs"][2]["counts"] == dict.fromkeys(COUNTS)
     assert detail["diffs"][2]["reason"] == "poor alignment"
@@ -644,6 +645,7 @@ def test_diff_summary_and_report(tmp_path: Path) -> None:
         "seconds": 12.5,
         "has_ply": True,
         "counts": COUNTS,
+        "repeat_before": None,
     }
     assert store.diff_report(tmp_path, "a", "b") == {
         **json.loads((d / "report.json").read_text()),

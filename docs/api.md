@@ -36,7 +36,7 @@ adopted into a place.
   sites cannot send it without a CORS preflight, which the server never grants.
 - Errors are JSON: `{"error": {"code": "...", "message": "..."}}` with the status of the
   `api.common` error class (400 bad_request, 403 forbidden / spend_not_approved,
-  404 not_found, 405 method_not_allowed, 409 conflict, 413 too_large, 429 job_limit,
+  404 not_found, 405 method_not_allowed, 409 conflict or repeat_ineligible, 413 too_large, 429 job_limit,
   500 internal). A 500 never includes a traceback.
 - JSON responses carry `Cache-Control: no-store`.
 
@@ -55,8 +55,9 @@ adopted into a place.
 | GET `/commits/<commit>/sparse` | | camera solve as JSON (points capped at 60,000), with centres and forward and picture-up vectors in sorted frame order |
 | GET `/commits/<commit>/files/<path>` | | `splat/clean.ply`, `splat/clean.sog` (`application/zip`), `scene/images/<img>`, `frames/<img>`, `reports/<step>.json` |
 | GET `/diffs` | | `{"diffs": [diff_summary]}` |
-| POST `/diffs` | `{"older": str, "newer": str}` (both completed) | 202 job |
+| POST `/diffs` | `{"older": str, "newer": str, "repeat_before": str or null}` (both completed; `repeat_before` optional, see below) | 202 job |
 | GET `/diffs/<older>/<newer>` | | the diff's report.json with `views` containing the published check sheet filenames |
+| GET `/diffs/<older>/<newer>/repeat-candidates` | optional `place` query: only that place's commits (default: every commit) | `{"older", "newer", "backend", "candidates": [{"commit", "eligible", "code", "reason"}]}` |
 | GET `/diffs/<older>/<newer>/files/<name>` | | `diff.ply`, `newer_aligned.ply`, `older_shown.ply`, their `.sog` viewing copies (listed in the diff report's `view_files` when not older than their PLY), `views/<n>.png` |
 | GET `/jobs` | | `{"jobs": [job]}`, newest first (50) |
 | GET `/jobs/<job_id>` | | job plus `"log_tail"` (last 8 KiB of the log) |
@@ -75,6 +76,42 @@ is refused at that point (the limit reached by another upload meanwhile), the vi
 manifest entry are removed again. Two uploads of one name at once: the second gets 409.
 A refused upload's body is never read, so a browser may see the connection close instead of the
 JSON answer: clients check `/health` (`backend`, `spend_approved`, `jobs_left`) before sending a video.
+
+### Diff with a repeat capture
+
+`repeat_before` names a third, independently filmed commit of the older state that is already
+aligned to the older commit on this server's backend (`revenant diff <older> <repeat>`, with
+`--local` on a local server). The job runs `revenant diff <older> <newer> --views 3
+--repeat-before <repeat>` and records `"repeat"`. Omitting the field, or sending `null`, is the
+two-capture diff exactly as before. The server checks the repeat before queueing, from local
+files only (`pipeline/repeat.py`, the same check as the CLI), in this order:
+
+1. Names: `repeat_before` must be a valid commit name, differ from `older` and `newer`, and form
+   the alignment folder `<older>__<repeat>` (400 `bad_request`).
+2. `older` and `newer` completed (409 `conflict`, as before).
+3. The repeat (409 `repeat_ineligible`; the message names the reason code and the fix):
+   `missing` (no report), `not_completed`, `same_capture` (it records the same video as the older
+   or newer commit), `not_aligned` (no alignment summary, or the alignment did not place it),
+   `other_backend` (aligned on Modal for a local server, or the reverse), `stale_alignment` (the
+   alignment was made from earlier runs of the older commit or the repeat, a newer Modal
+   `registration.json` replaced it, or the local `_local/placed` cache is missing or from another
+   registration).
+4. Spend approved and the job limit (403 / 429, as before).
+5. One active job per pair (409, with or without a repeat, as before), and no queued or running
+   alignment job `<older>` -> `<repeat>` (409: submit after it finishes).
+
+The CLI checks the repeat again when the job starts, so a change in between fails the job with the
+same message instead of using an outdated placement. `repeat-candidates` runs the check for each
+commit (except `older` and `newer`) without queueing anything; the web app's diff form uses it to
+list eligible repeats and say why the others are not. `diff_summary` names the repeat in
+`repeat_before` (null for two-capture diffs and reports written before repeat checks), and the
+diff report keeps the CLI's `repeat_before` object and `counts.repeat_rejected`.
+
+```sh
+curl --fail-with-body -X POST -H 'X-Revenant: 1' -H 'Content-Type: application/json' \
+  -d '{"older": "bedroom-before", "newer": "bedroom-after", "repeat_before": "bedroom-control"}' \
+  http://127.0.0.1:8780/api/v1/diffs
+```
 
 ### Upload a capture with wall refinement
 
@@ -133,11 +170,12 @@ an ETag avoids that and still skips the download.
   "has_splat", "has_view", "run_id", "started_at", "finished_at", "cleaned_gaussians", "video_name",
   "failure"}` (missing Report fields are null)
 - **diff_summary**: `{"older", "newer", "status": "diff"|"no_diff", "reason", "seconds",
-  "has_ply", "counts": {"added", "removed", "unfilmed", "same_share", "region_counts"}}`
-  (missing counts are null)
+  "has_ply", "counts": {"added", "removed", "unfilmed", "same_share", "region_counts"},
+  "repeat_before": str|null}` (missing counts are null)
 - **job**: `{"id", "kind": "commit"|"diff", "commit", "older", "newer", "place",
   "state": "queued"|"running"|"succeeded"|"failed", "exit_code", "error", "note",
-  "created_at", "started_at", "finished_at", "args", "then_diff", "parent", "followup"}`.
+  "created_at", "started_at", "finished_at", "args", "then_diff", "parent", "followup", "repeat"}`.
+  `repeat` is the diff's repeat capture or null (also for records written before it existed).
   `args` is the command after `revenant`. Queued diff jobs request three rendered camera views.
   A render failure leaves the 3D comparison available. A commit job succeeds on exit 0 with Report status
   `completed`; a diff job on exit 0, or exit 1 with a `no_diff` report written after it
@@ -169,8 +207,9 @@ plus pending place commits, by name), `commit_report(root, name) -> dict`,
 env: Mapping[str, str] | None = None, clock=time.time)` with `approved` (property),
 `jobs_left() -> int`, `check_can_submit()` (SpendRefused / JobLimit),
 `submit_commit(commit, video, *, place=None, then_diff=None, priors="none") -> dict`,
-`submit_diff(older, newer, *, parent=None) -> dict` (409 when the same commit or pair already has
-a queued or running job), `get(job_id) -> dict`, `list(limit=50) -> list[dict]`,
+`submit_diff(older, newer, *, parent=None, repeat=None) -> dict` (409 when the same commit or pair
+already has a queued or running job, or a repeat's alignment `older` -> `repeat` has one; the
+caller checks the repeat's eligibility first), `get(job_id) -> dict`, `list(limit=50) -> list[dict]`,
 `latest_for(commit) -> dict | None` (commit jobs by `commit`, diff jobs by `newer`),
 `log_tail(job_id, max_bytes=8192) -> str`, `run_next() -> dict | None` (runs the oldest queued
 job in the caller's thread), `start()` / `stop()` (one worker thread).

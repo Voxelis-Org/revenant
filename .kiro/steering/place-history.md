@@ -23,6 +23,8 @@ read-only and free. Use it instead of opening JSON under `outputs/` by hand.
 - The desk run test2-a -> test2-b found three removals (oil bottle, MOTI box, booklet); its one
   added region is the face-wash box, which was moved a little between the videos (confirmed
   after the run), and the jar's new lid was missed (docs/devlog.md). Say so when you present it.
+- A diff "checked against repeat capture" only dropped candidates the repeat saw evidence against;
+  pass on its listed limits and never call a kept region confirmed by the repeat.
 - "Caution hints" in `what_changed` are unmeasured rules of thumb: pass them on as "may", and
   remember none firing (as on the desk run) does not make a region certain.
 - Numbers from a real run are "measured"; numbers from tests with fakes are not (AGENTS.md 4).
