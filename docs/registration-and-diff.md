@@ -19,6 +19,14 @@ Choose **Review and export evidence** when sheets are available. `revenant show 
 reads the summary and region list from disk. The legacy `scripts/view.py` uses
 `/d/<older>__<newer>`. [Web app](web.md) · [History and MCP](mcp.md)
 
+When you filmed the older state twice, you can use the second recording to check geometric changes.
+Commit that recording as its own capture and align it with the older commit by running
+`revenant diff <older> <repeat>` on the same backend. Then run
+`revenant diff <older> <newer> --repeat-before <repeat>`. A removed candidate is suppressed when
+the repeat sees past it, and an added candidate is suppressed when the repeat already sees it on
+the surface. Occluded or uncovered points cast no vote. The comparison report
+records the repeat's run and the number of candidate Gaussians it contradicted.
+
 The joint solve and rendered-depth comparison build on methods from `omnisplat`
 (`visit_register.py` and `view_changes.py`, November 18, 2026). [Reconstruction notes](reconstruction-notes.md)
 
@@ -51,8 +59,17 @@ placement and train settings match. `--redo-registration` recomputes both.
 
 ## Diff (`pipeline/diff.py`, Modal `diff_step` on an A10)
 
-1. Fine alignment: trimmed ICP of the solid (opacity > 0.7) Gaussian centres inside the
-   filmed box, radius from 1.5 % to 0.1 % of the box; kept only when it lowers the distance.
+The box clip, the alignment warning, the physical cluster floor and the colour evidence
+(2026-12-01) are tested on CPU only; no real pair has measured them yet.
+
+1. The filmed box: 2-98 % of both commits' SfM points grown by 10 %, then clipped to the
+   cameras' own box grown by 2x the median point-to-camera distance (2026-12-01; points seen
+   through a window had stretched the furnished-room box to 42 units around a 6-unit room).
+   Fine alignment: trimmed ICP of the solid (opacity > 0.7) Gaussian centres inside the
+   filmed box, radius from 1.5 % to 0.1 % of the box; kept only when it lowers the distance. A
+   fine alignment that moves the newer splat over 3 % of the box or turns it over 2° sets
+   `alignment_uncertain` in `diff.json`, and the CLI warns that the diff may miss or invent
+   changes.
 2. Every Gaussian is projected into up to 150 views per commit, against gsplat depth renders
    at 640 px (pixels covered under 60 % give no evidence).
    - **On the surface**: within 2 % depth of its own render in at least 2 of its own views.
@@ -61,13 +78,28 @@ placement and train settings match. `--redo-registration` recomputes both.
    - **Unfilmed**: fewer than 2 views of the other commit judged it.
 3. Gone Gaussians are grouped (400 cells along the box, joined within 2 cells); a group needs
    1,000 of them, then its loosely gone neighbours join so the whole object is marked; slivers
-   are dropped.
-4. **Floaters** (not real, and 8 % in front of their own floater-free render in 3 views and
+   are dropped. Optional physical floor (T15, off by default; tested on CPU): with
+   `min_cluster_floor` set (the plan proposes 150), a smaller group also counts when its
+   2-98 % box diagonal is at least `min_region_share` (0.5 %) of the diff box's diagonal, so a bag
+   counts and a dense speck does not. `diff.json` `candidates` lists, per kind, the eight largest
+   groups (`largest_groups`) with their extents as a share of the box diagonal
+   (`largest_group_extents`) and how many groups the floor admitted (`floor_groups`): tune the
+   two numbers from those on real pairs before turning the floor on.
+4. **Changed appearance** (T16; proposed thresholds, tested on CPU only): newer Gaussians the
+   depth test calls the same are rendered by both commits' floater-free splats from both videos'
+   cameras. Where one lies within 3 % depth of both rendered surfaces, the two colours (5x5 box
+   blur, alpha divided out) are matched by one gain per channel per view (exposure and white
+   balance), then compared as a Lab distance with lightness at half weight. Over 20 in at least 3
+   views and 70 % of the views that compared it: changed appearance, grouped like gone Gaussians.
+   `colour_check=False` turns it off. Counts, regions and candidates are under `appearance` in
+   `diff.json`; this costs two extra renders per view of both videos.
+5. **Floaters** (not real, and 8 % in front of their own floater-free render in 3 views and
    70 % of them) are left out of all three splats shown.
-5. Shown: the newer commit as filmed; **added** parts tinted green (70 %); **removed** parts of
-   the older commit solid red (70 % tint, opacity raised as if drawn twice); **unfilmed** older
-   parts grey.
-6. **No diff** when under 50 % of the judged older surface looks the same. The CLI writes the
+6. Shown: the newer commit as filmed; **added** parts tinted green (70 %); parts of **changed
+   appearance** tinted amber (70 %); **removed** parts of the older commit solid red (70 % tint,
+   opacity raised as if drawn twice); **unfilmed** older parts grey. `diff.ply`'s `change` column
+   holds the label (1 same, 2 added, 3 removed, 4 appearance, 5 unfilmed).
+7. **No diff** when under 50 % of the judged older surface looks the same. The CLI writes the
    reason to `report.json` and exits 1. The local app keeps the two captures accessible.
 
 ## Measured on test2

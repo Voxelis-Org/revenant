@@ -58,6 +58,8 @@ class RunRequest:
     commit_name: str
     until: Literal["cameras"] | None
     local: bool = False
+    preset: str = "default"  # `--preset`, recorded in the report and kept in the continue command
+    train_options: tuple[str, ...] = ()  # `--train-option KEY=VALUE` as typed, for the same reasons
 
 
 @dataclass(frozen=True)
@@ -150,12 +152,31 @@ def _failure_record(stage: str, error: BaseException) -> dict:
     return {"stage": stage, "description": f"{type(error).__name__}: {error}"}
 
 
+ADVICE_SHORT_CLIP = (
+    "The clip is {seconds:.0f} s long; under {floor:.0f} s rarely gives the views a sharp splat needs. "
+    "Film a slow 30-60 s pass that circles back over the same area."
+)
+
+
+def _join_warnings(*warnings: object) -> str | None:
+    text = " ".join(w for w in warnings if isinstance(w, str) and w)
+    return text or None
+
+
+def short_clip_warning(duration_s: float | None, floor_s: float) -> str | None:
+    """Capture advice for a clip shorter than `floor_s` seconds (T20), else None. Pure."""
+    if duration_s is None or not duration_s < floor_s:
+        return None
+    return ADVICE_SHORT_CLIP.format(seconds=duration_s, floor=floor_s)
+
+
 def _counts_from_frames(report: Report, counts: dict | None) -> None:
     counts = counts or {}
     probe = counts.get("probe") or {}
     report.duration_s = probe.get("duration_s")
     report.decoded_frames = counts.get("decoded")
     report.selected_frames = counts.get("selected")
+    report.capture_warning = _join_warnings(counts.get("capture_warning"))
 
 
 def _counts_from_cameras(report: Report, counts: dict | None) -> None:
@@ -163,8 +184,8 @@ def _counts_from_cameras(report: Report, counts: dict | None) -> None:
     report.placed_images = counts.get("placed")
     solve = counts.get("solve_check") or {}
     report.kept_images = solve.get("kept")
-    warning = counts.get("capture_warning")
-    report.capture_warning = warning if isinstance(warning, str) and warning else None
+    # after the frames step's advice (a short clip), so both are kept
+    report.capture_warning = _join_warnings(report.capture_warning, counts.get("capture_warning"))
 
 
 class _Run:
@@ -192,7 +213,10 @@ class _Run:
             video_sha256=sha,
             run_ids=run_ids,
             started_at=utc_now(),
+            preset=req.preset,
+            train_options=list(req.train_options),
         )
+        self.reuse_note: str | None = None
         self.stage = "probe"
 
     @property
@@ -216,6 +240,12 @@ class _Run:
             self.reused_simulated |= bool(data.get("simulated"))
             copy_counts(self.report, data.get("counts"))
             self.report.steps[step] = StepRecord(ran=False, reused=True, seconds=None)
+            cap = (data.get("settings") or {}).get("frame_cap") if step == "frames" else None
+            if isinstance(cap, int) and cap != self.settings.frames.frame_cap:
+                self.reuse_note = (
+                    f"frames and cameras reused from an earlier run with frame cap {cap} (this preset asks "
+                    f"{self.settings.frames.frame_cap}); use a new --name to select frames again"
+                )
 
     def frames_step(self) -> FrameSelection:
         s = self.settings
@@ -230,6 +260,9 @@ class _Run:
             info: VideoInfo = probe_video(self.req.video, self.ffprobe, s.probe)
             step.counts["probe"] = probe_counts(info)  # recorded before any frame is decoded (3.1)
             self.report.duration_s = info.duration_s
+            if warning := short_clip_warning(info.duration_s, s.probe.short_clip_s):
+                step.counts["capture_warning"] = warning
+                self.report.capture_warning = warning
             step.versions = {"ffprobe": _version(self.ffprobe.version), "ffmpeg": _version(self.decoder.version)}
             self.stage = "frames"
             selection = select_and_save(self.req.video, info, self.paths, self.decoder, s.frames)
@@ -269,7 +302,13 @@ class _Run:
         self.report.run_ids = [*self.report.run_ids, run_id]
         self.write_report()  # the run id is recorded before the upload (10.6)
         # Stale results of an earlier run go first, so a failed train leaves no trained.ply (11.8).
-        for stale in (paths.trained, paths.clean, *(paths.step_report(s) for s in ("train", "clean", "check"))):
+        stale_files = (
+            paths.trained,
+            paths.clean,
+            paths.clean_view,
+            *(paths.step_report(s) for s in ("train", "clean", "check")),
+        )
+        for stale in stale_files:
             inside(paths.root, stale).unlink(missing_ok=True)
 
         self.train_step(run_id)
@@ -437,7 +476,7 @@ def run_commit(
             run.cameras_step(selection)
 
         scene = paths.scene.absolute()
-        advice = (run.report.capture_warning,) if run.report.capture_warning else ()
+        advice = tuple(x for x in (run.report.capture_warning, run.reuse_note) if x)
         if req.until == "cameras":
             run.finish("cameras_done")
             return RunOutcome(EXIT_OK, (f"cameras done: {scene}", f"report: {paths.report.absolute()}", *advice), ())
@@ -448,6 +487,10 @@ def run_commit(
             again = f"{ENV_VAR}=1 uv run revenant commit {shlex.quote(req.video_arg)} --name {req.commit_name}"
             if settings.train.prior_mode != "none":
                 again += f" --priors {shlex.quote(settings.train.prior_mode)}"
+            if req.preset != "default":
+                again += f" --preset {shlex.quote(req.preset)}"
+            for option in req.train_options:
+                again += f" --train-option {shlex.quote(option)}"
             return RunOutcome(EXIT_READY, (f"ready to train: {scene}", f"to continue: {again}", *advice), ())
 
         lines = run.splat_steps()

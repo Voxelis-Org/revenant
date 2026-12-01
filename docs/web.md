@@ -1,6 +1,6 @@
 # Web app (build order step 4)
 
-Run `revenant gui` in a [local project](local.md) to open it in your browser, or run `uv run revenant serve` and open the [local app](http://127.0.0.1:8780/) or the [demo](http://127.0.0.1:8780/demo/index.html), which is also live at [revenant.voxelis.in](https://revenant.voxelis.in/). The 3D views need WebGL and access to the pinned renderer on jsDelivr. [HTTP API](api.md) · [Demo deployment](demo-deployment.md)
+Run `revenant gui` in a [local project](local.md) to open it in your browser, or run `uv run revenant serve` and open the [local app](http://127.0.0.1:8780/) or the [demo](http://127.0.0.1:8780/demo/index.html), which is also live at [revenant.voxelis.in](https://revenant.voxelis.in/). The 3D views need WebGL and access to the pinned renderer on jsDelivr: Spark 2.4.0 on three.js 0.180.0 in the app (the public demo keeps its own GaussianSplats3D viewer). When a commit or diff has SOG viewing copies (made after cleaning by splat-transform; quantised, base colours only, many times smaller than the PLY), the app loads those first and falls back to the PLY; **Show the full PLY** in the panel switches to the PLYs with view-dependent colour. [HTTP API](api.md) · [Demo deployment](demo-deployment.md)
 
 ## Pages
 
@@ -32,6 +32,7 @@ five for Modal.
 
 - **Orbit** supports drag, pan, and zoom. **Walk** looks around in place and adds movement buttons on touch screens.
 - Focus the viewer, then use WASD or arrows to move, Q / E for height, or Space to play and pause. Scrub the camera path or jump to a **Check-sheet camera** when the recorded solve matches the diff.
+- A failed file, splat library or WebGL context shows **Retry** (and the viewing copy or check sheets when there are any); arrow keys move between diff tabs. [Live viewer](live-viewer.md)
 
 ## Export evidence
 

@@ -21,6 +21,7 @@ from typing import BinaryIO
 
 from pipeline.paths import cameras_job_id, run_paths, volume_run_dir
 from pipeline.reports import SHA256_HEX, read_report
+from pipeline.splat_view import view_name
 from pipeline.tools import TrainCallResult
 
 
@@ -141,6 +142,7 @@ class ModalChildRunner:
             with atomic_open(run_root / "splat" / "clean.ply") as f:
                 for chunk in app.runs_volume.read_file(str(self.remote / "splat" / "clean.ply")):
                     f.write(chunk)
+            _download_view_copy(app.runs_volume, self.remote / "splat", run_root / "splat", out.get("report"))
         if step == "check" and code == 0:
             from pipeline.fsutil import sha256_file
 
@@ -166,6 +168,30 @@ def _volume_files(volume: object, prefix: PurePosixPath) -> list[PurePosixPath]:
     return out
 
 
+def _download_view_copy(
+    volume: object, remote_dir: PurePosixPath, local_dir: Path, report: object, ply: str = "clean.ply"
+) -> None:
+    """Download the SOG viewing copy of `ply` (pipeline/splat_view.py) when the step made one
+    (report["counts"]["view_copy"]), and keep it only if its SHA-256 matches. Best effort: the
+    commit or diff never depends on it."""
+    from pipeline.fsutil import sha256_file
+
+    view = ((report or {}).get("counts") or {}).get("view_copy") if isinstance(report, dict) else None
+    name = view_name(ply)
+    local = Path(local_dir) / name
+    local.unlink(missing_ok=True)
+    if not isinstance(view, dict) or not isinstance(view.get("sha256"), str):
+        return
+    try:
+        _download(volume, remote_dir / name, local)
+    except Exception as exc:  # a viewing copy is optional
+        print(f"clean: viewing copy not downloaded ({type(exc).__name__}: {exc})", flush=True)
+        local.unlink(missing_ok=True)
+        return
+    if sha256_file(local) != view["sha256"]:
+        local.unlink(missing_ok=True)
+
+
 def _download(volume: object, remote: PurePosixPath, local: Path) -> None:
     from pipeline.fsutil import atomic_open
 
@@ -175,10 +201,11 @@ def _download(volume: object, remote: PurePosixPath, local: Path) -> None:
 
 
 def remote_cameras(
-    video: Path, commit_name: str, video_sha256: str, run_root: Path
+    video: Path, commit_name: str, video_sha256: str, run_root: Path, frame_cap: int | None = None
 ) -> tuple[int, list[str], list[str]]:
-    """Upload the video, run probe + frames + cameras on Modal, and download the Run_Folder's
-    reports, scene, original and grey frames, solved model and logs into the local Run_Folder."""
+    """Upload the video, run probe + frames + cameras on Modal (at most `frame_cap` frames; the
+    default FrameSettings when None), and download the Run_Folder's reports, scene, original and
+    grey frames, solved model and logs into the local Run_Folder."""
     import modal
 
     import infra.modal.app as modal_app
@@ -189,7 +216,7 @@ def remote_cameras(
     with modal_app.runs_volume.batch_upload(force=True) as batch:
         batch.put_file(str(video), str(remote / "video" / name))
     with modal.enable_output(), modal_app.app.run():
-        out = modal_app.cameras_step.remote(commit_name, job, name)
+        out = modal_app.cameras_step.remote(commit_name, job, name, frame_cap)
     prefix = remote / "outputs" / commit_name
     wanted = ("report.json", "reports/", "scene/", "frames/", "match/", "colmap/solved/", "colmap/logs/", "logs/")
     files = [
@@ -243,6 +270,8 @@ def remote_diff(
     out_dir: Path,
     redo_registration: bool = False,
     train_settings: dict | None = None,
+    *,
+    repeat_before: dict | None = None,
 ) -> dict:
     """On Modal: register the newer commit into the older one's frame (joint solve), train the
     newer commit again on the joint poses in that frame (place.py), clean it, and diff. Writes
@@ -324,12 +353,24 @@ def remote_diff(
                     clean = modal_app.clean_placed.remote(newer, job)
                     placed = {"reg_id": registration["reg_id"], "settings": settings, "train": train, "clean": clean}
                     atomic_write_json(placed_file, json.loads(json.dumps(placed, default=str)))
-                result = modal_app.diff_step.remote(older, older_run, newer, job)
+                options = {"repeat_before": repeat_before} if repeat_before is not None else {}
+                result = modal_app.diff_step.remote(older, older_run, newer, job, **options)
+                if result.get("ok"):  # SOG copies for the web viewer (T19), on the CPU clean image
+                    try:
+                        result["view_copies"] = modal_app.diff_view_copies.remote(newer, job)
+                    except Exception as exc:  # optional: the diff stands without them
+                        result["view_copies"] = {"error": f"{type(exc).__name__}: {exc}"}
     atomic_write_json(out_dir / "diff.json", result)
     present = {p.as_posix() for p in _volume_files(modal_app.runs_volume, remote)}
+    views = result.get("view_copies") if isinstance(result.get("view_copies"), dict) else {}
     for name in ("diff.ply", "newer_aligned.ply", "older_shown.ply"):
         if geometry_matched and registration.get("ok") and name in present:
             _download(modal_app.runs_volume, remote / name, out_dir / name)
+            _download_view_copy(
+                modal_app.runs_volume, remote, out_dir, {"counts": {"view_copy": views.get(name)}}, name
+            )
+        else:
+            (out_dir / view_name(name)).unlink(missing_ok=True)
     return {"registration": registration, "diff": result}
 
 

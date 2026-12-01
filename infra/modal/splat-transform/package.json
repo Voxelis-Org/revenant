@@ -1,0 +1,9 @@
+{
+  "name": "revenant-splat-transform",
+  "private": true,
+  "description": "PlayCanvas splat-transform for the SOG viewing copy (pipeline/splat_view.py), installed with npm ci in the Modal clean image",
+  "license": "UNLICENSED",
+  "dependencies": {
+    "@playcanvas/splat-transform": "3.8.0"
+  }
+}

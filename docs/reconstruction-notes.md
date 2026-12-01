@@ -4,11 +4,15 @@ This guide describes the current pipeline and preserves observations from the ea
 that informed it. `pipeline/settings.py` is the source for defaults. The development log names
 the runs used for measured results. [Settings](../pipeline/settings.py) · [Development log](devlog.md)
 
+Defaults changed on 2026-12-01 by the quality plan ([tasks](tasks.md): frame windows, matching
+overlap, the mapper retry, exposure, erank, depth seeds, presets) are tested on CPU only. No run
+has yet measured them against the earlier recipe; the plan's T5 and T12 runs will.
+
 ## Versions that worked together
 
 | Part | Version | Note |
 |---|---|---|
-| COLMAP | 4.2.1, CPU build | Pinned in the Modal cameras image; install the same version for local mode |
+| COLMAP | 4.2.1, CPU build | Built from source in the Modal cameras image (pinned tag and commit, no `-march=native`, checked at build time; the conda-forge build failed its version check on some workers, 2026-12-01); install the same version for local mode |
 | gsplat | 1.5.3, built from the hash-checked PyPI sdist | the prebuilt wheel compiles CUDA at first import |
 | torch | 2.6.0 + cu124 on `nvidia/cuda:12.4.1-devel` | CUDA archs 8.0, 8.6, 8.9, 9.0 |
 | numpy / Pillow / scipy | 2.2.6 / 12.3.0 / 1.15.3 | CPU processing and checks |
@@ -24,10 +28,27 @@ In an initialized project, or with `--local`, every step runs on the workstation
 COLMAP 4.2.1 on the CPU, and training, depth priors, and diff renders on a CUDA GPU with the same
 settings as Modal. [Local GPU mode](local.md)
 
+## Presets (2026-12-01, tested on CPU, not yet measured)
+
+`revenant commit --preset fast|default|quality` sets three values together. Explicit
+`--train-option KEY=VALUE` values win, and `report.json` records `preset` and `train_options`.
+The continue command printed before paid training keeps both.
+
+| Preset | Frame cap | Training steps | MCMC splat cap |
+|---|---|---|---|
+| `fast` | 120 | 7,000 | 1M |
+| `default` | 150 | 15,000 | 1M |
+| `quality` | 200 | 30,000 | 2M |
+
+If a commit name already holds frames and cameras chosen with another frame cap, they are reused
+and the CLI says so; use a new `--name` to select frames again.
+
 ## Frames
 
-- The CLI uses a cap of 150 selected frames, at most four selection windows per second, a
-  saved long edge of 1600 px, and clips up to 60 s.
+- The CLI uses a cap of 150 selected frames (the preset's), at most 15 selection windows per
+  second (was 4: a 9 s clip gave 37 frames, now about 135; clips over 10 s still reach the cap),
+  a saved long edge of 1600 px, and clips up to 60 s. Clips under 15 s get capture advice in the
+  report and the CLI (T20, proposed: the 5-12 s SceneDiff clips gave blurry, one-sided splats).
 - Score each upright greyscale frame at 320 px using Laplacian variance. Pick the sharpest
   frame in each window, with ties going to the earlier frame. The second decode saves the picks.
 - Match on histogram-equalised grey copies; train on the original colours.
@@ -38,13 +59,16 @@ overlays. The current frame picker uses fixed windows. [Frame selection](../pipe
 ## Cameras (COLMAP)
 
 - `feature_extractor` uses one shared `OPENCV` camera and CPU SIFT.
-- `sequential_matcher` uses overlap 15. Earlier work reported exhaustive matching of 200 frames
-  exceeded 20 minutes on eight CPUs.
+- `sequential_matcher` uses overlap 25 (was 15; omnisplat's quality value, for the denser
+  frames). Earlier work reported exhaustive matching of 200 frames exceeded 20 minutes on eight CPUs.
 - `view_graph_calibrator` before `global_mapper`: without EXIF focal priors the global mapper
   stops with "empty pose graph". If it fails for a reason other than a timeout, retry with
-  the incremental `mapper`. A global solve that fails the solve check also triggers a retry.
+  the incremental `mapper`. A global solve that fails the solve check, or would keep under 80 %
+  of the frames, also tries `mapper`; the better solve is used and both attempts are under
+  `retry` in `cameras.json`.
 - COLMAP can split a capture into several models: keep the one with the most images.
-- Fail with capture advice when fewer than 20 frames, or under 50 %, are placed.
+- Fail with capture advice when fewer than 20 frames, or under 50 %, are placed. Under 60
+  solved frames the commit goes on with capture advice (film longer or slower).
 - `image_undistorter --output_type COLMAP` writes `sparse/*.bin`; move them to `sparse/0/`.
 - Per-tool timeout about 20 min; a 450-frame room took about 5 min to map, matching dominates.
 - The camera report estimates up from the solved cameras' picture-up axes. If they agree and
@@ -72,6 +96,22 @@ densification thresholds.
   strategy with up to 1 million Gaussians and 15,000 steps. RGB supervision combines `0.8 × L1`
   and `0.2 × (1 − SSIM)`. Adam updates the parameters and the position learning rate decays
   to 1% of its initial value.
+- On by default since 2026-12-01 (ported from omnisplat and Voxelis-Kiroween; tested on CPU,
+  not yet measured against the old recipe): per-image exposure correction (a 3x4 colour
+  transform per training image, learning rate 0.001, the average baked into the PLY) and the
+  erank anti-needle term (0.01 from 7/30 of the run).
+- `holdout_every N` (`--train-option holdout_every=8`) keeps every N-th image out of training
+  and scores it at the end: PSNR raw and after a colour fit, and SSIM, in `train.json`. Off by
+  default, since a held-out image does not train the splat.
+- Normal losses on frames with depth priors (T10; Voxelis-Kiroween values, omnisplat code), built
+  2026-12-01 and **off by default** because they have never run on a GPU: the splats' rendered
+  normals (each splat's shortest axis, a second render pass) against the prior normals,
+  `normal_lambda` 0.05 from step 3000 every 4 steps; and the rendered depth's normals against the
+  prior normals, `depth_normal_lambda` 0.05 from 7/30 of the run. Prior normals are turned to face
+  the camera before comparing. Turn them on with `--train-option normal_lambda=0.05
+  --train-option depth_normal_lambda=0.05`; the train report's `normals` records the steps used.
+  `fused_ssim=true` asks for fused-ssim's CUDA SSIM, which the training image does not install
+  yet (the run logs that and keeps the conv2d SSIM; `ssim` in the train report).
 - The alternate `DefaultStrategy` path applies its own opacity resets due to an upstream
   gsplat 1.5.3 bug. The options are in `TrainSettings`.
 - The trainer writes its result when the step count or its time budget is reached. The
@@ -94,7 +134,7 @@ high-pass image detail in two independent groups of views. Accepted patches pres
 original pixel coverage and move within a bounded depth range. If the wall pass finds no reliable
 correction, training uses the fitted depth. If no fitted depth is available, a commit uses SfM.
 
-Training seeds a limited number of coloured Gaussians from the accepted depth and fades out a
+Training seeds up to 300,000 coloured Gaussians (was 4,096) from the accepted depth and fades out a
 robust rendered-depth loss during training. The train report shows the requested and applied
 method, fitted frames, accepted wall patches, seed Gaussians and supervised steps. Standard mode
 uses the original SfM path. For a diff, the newer capture is trained in the older coordinate frame
@@ -159,6 +199,8 @@ steps in the [registration and diff guide](registration-and-diff.md).
 - Voxel comparison of two splat surfaces gave many false alarms on shiny and plain surfaces.
   Per-Gaussian judging from rendered views worked better: ICP fine alignment, drop floaters
   (on the own surface in < 2 views), "gone" when the other capture's render lies > 3 % beyond
-  it in >= 3 views and 70 % of judging views, group in 3D, ignore groups under 1000.
+  it in >= 3 views and 70 % of judging views, group in 3D, ignore groups under 1000. The
+  current diff keeps that group size and adds an optional physical floor and colour evidence
+  (registration-and-diff.md).
 - Small things (2 cm on a page) sat inside the depth noise and were missed.
 - SIFT matches poorly across big lighting changes (day vs night).

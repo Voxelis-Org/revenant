@@ -23,12 +23,14 @@ from api.common import ApiError, NotFound
 from pipeline.paths import COMMIT_NAME, NAME_JOIN, STEPS
 
 RANGE_SEP = ".."  # `revenant show older..newer`, as in `git diff a..b`
-KINDS = ("removed", "added")
+KINDS = ("removed", "added", "appearance")  # appearance: same shape, new colour (T16, 2026-12-01)
 BAR_WIDTH = 30  # characters of the largest region's stat bar (git diff --stat uses up to ~50)
 WEB_APP = "http://127.0.0.1:8780"  # `revenant serve` default (pipeline/cli.py)
 
 # ANSI colours, git's: yellow commit names, red deletions, green insertions, dim notes.
-_SGR = {"commit": "33", "removed": "31", "added": "32", "dim": "2", "bold": "1"}
+_SGR = {"commit": "33", "removed": "31", "added": "32", "appearance": "33", "dim": "2", "bold": "1"}
+_BAR = {"removed": "-", "added": "+", "appearance": "~"}  # stat bar character per region kind
+_LABEL = {"appearance": "colour"}  # a short kind name keeps the stat columns at 7 characters
 
 Paint = Callable[[str, str], str]
 
@@ -114,6 +116,7 @@ def change_summary(report: object) -> dict:
     counts = {
         "added": _num(raw_counts.get("added")),
         "removed": _num(raw_counts.get("removed")),
+        "appearance": _num(raw_counts.get("appearance")),
         "unfilmed": _num(raw_counts.get("unfilmed")),
         "same_share": _num(raw_counts.get("same_share")),
         "region_counts": {k: _num(raw_rc.get(k)) for k in KINDS},
@@ -361,6 +364,9 @@ def headline(s: dict, paint: Paint | None = None) -> str:
         + ", "
         + p("added", _plural(_region_total(s, "added"), "added region"))
     ]
+    changed = _region_total(s, "appearance")
+    if changed:  # reports from before the colour check have none; their headline is unchanged
+        parts[0] += ", " + p("appearance", f"{_plural(changed, 'region')} of changed appearance")
     unfilmed, same = s["counts"]["unfilmed"], s["counts"]["same_share"]
     if unfilmed is not None:
         parts.append(p("dim", f"{int(unfilmed):,} older splats unfilmed by the newer video"))
@@ -511,15 +517,14 @@ def format_summary(
         width = max(len(f"{g['gaussians'] or 0:,}") for g in regions)
         for g in regions:
             n = g["gaussians"] or 0
-            bar = ("-" if g["kind"] == "removed" else "+") * max(1, round(BAR_WIDTH * n / top))
+            bar = _BAR.get(g["kind"], "+") * max(1, round(BAR_WIDTH * n / top))
             size = " × ".join(f"{x:.2f}" for x in g["size"]) if g["size"] else "?"
             note = f"size {size}"
             if g.get("in_views"):
                 note += " · in sheets " + ", ".join(v.rsplit(".", 1)[0] for v in g["in_views"])
             pad = " " * (BAR_WIDTH - len(bar))
-            lines.append(
-                f" region {g['n']:<2} {g['kind']:<7} | {n:>{width},} {p(g['kind'], bar)}{pad}  {p('dim', note)}"
-            )
+            label = _LABEL.get(g["kind"], g["kind"])
+            lines.append(f" region {g['n']:<2} {label:<7} | {n:>{width},} {p(g['kind'], bar)}{pad}  {p('dim', note)}")
     else:
         lines.append(" no changed region passed the cluster filter")
     c = s["counts"]
@@ -529,6 +534,7 @@ def format_summary(
         + ", "
         + p("removed", f"{_fmt(c['removed'])} splats removed(-)")
         + ", "
+        + (p("appearance", f"{_fmt(c['appearance'])} changed appearance(~), ") if c.get("appearance") else "")
         + p("dim", f"{_fmt(c['unfilmed'])} unfilmed")
     )
     lines += _caution_lines(s)

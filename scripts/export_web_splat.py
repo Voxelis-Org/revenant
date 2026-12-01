@@ -3,7 +3,7 @@
 Runs the Modal app `revenant-export` (infra/modal/export.py) ephemerally on a finished diff whose
 PLYs are on the Run_Volume, and writes into the ignored directory outputs/web3d/:
 
-  <prefix>-diff.splat     diff.ply, every tinted (added, removed, unfilmed) Gaussian kept
+  <prefix>-diff.splat     diff.ply, every tinted (added, removed, appearance, unfilmed) Gaussian kept
   <prefix>-before.splat   older_shown.ply, the older commit without floaters
   <prefix>-after.splat    newer_aligned.ply, the newer commit in the older frame
   <prefix>-regions.json   the diff's regions with plain labels (from the local diff.json)
@@ -191,7 +191,7 @@ def export_splats(older: str, newer: str, budget: int) -> dict:
 
 def check_labels(labels: dict, counts: dict) -> None:
     """diff.ply's `change` column must hold exactly the diff.json counts of each tinted kind."""
-    for kind in ("added", "removed", "unfilmed"):
+    for kind in ("added", "removed", "appearance", "unfilmed"):
         if int(labels.get(kind, 0)) != int(counts.get(kind, 0)):
             raise SystemExit(
                 f"diff.ply on the volume has {labels.get(kind, 0)} {kind} Gaussians, diff.json says "

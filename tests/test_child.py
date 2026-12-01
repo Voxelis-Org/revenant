@@ -49,6 +49,7 @@ def test_clean_and_check_succeed_with_exit_0(tmp_path: Path) -> None:
     assert clean["memory_budget_bytes"] == 1_500_000_000
     assert clean["counts"]["over_budget"] is (clean["peak_rss_bytes"] > 1_500_000_000)
     assert clean["simulated"] is False
+    assert set(clean["counts"]["view_copy"]) & {"skipped", "splats"}  # T19: the SOG copy, best effort
 
     assert runner.run("check", paths.root, simulated=True) == child.EXIT_OK
     check = _report(paths, "check")
