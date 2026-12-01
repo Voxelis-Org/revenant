@@ -93,7 +93,7 @@ def _prepare_geometry(commit: str, run_id: str, mode: str, *, placed: bool = Fal
                 if mode == "walls":
                     walls = geometry.wall_priors.remote(commit, run_id, placed)
                     report["walls"] = walls
-                    if walls["refined_patches"]:
+                    if walls.get("changed_frames", walls["refined_patches"]):
                         report["used"] = "walls"
                     else:
                         report["warning"] = "No wall patches passed the multi-view agreement check."

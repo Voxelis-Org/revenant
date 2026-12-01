@@ -164,6 +164,36 @@ setting that hurts can be dropped:
       for T5, T12 and T18.)* `docs/reconstruction-notes.md` and `docs/registration-and-diff.md` (new defaults,
       measured numbers), README capture advice, devlog. Refresh the public demo only if the owner asks.
 
+### Day 5 — white walls from Voxelis-Kiroween (added 2026-12-01)
+
+Voxelis merged its full walls step on 2026-12-01 (PR #22, `splatpipe/walls/`). Revenant's
+`--priors walls` was ported from its 29 Nov branch (`fd1cd07`) and had none of the cross-frame
+stages that came after.
+
+- [x] **T22 Cross-frame wall stages.** Port the Voxelis stages after the patch search
+      (`pipeline/walls_crossframe.py`), with Voxelis's numbers in `WallSettings`:
+      - fuse each trusted frame with its trusted neighbours (median ln z, within 10 %);
+      - build robust world planes from 3 or more frames;
+      - correct every frame from its trusted neighbours' agreeing depth and fill holes;
+      - flatten planar regions onto a world plane (within 10° and 3 %, for 90 % of the region);
+      - despeckle (5 × 5);
+      - keep the plain depth prior when a frame sits more than 3 % off its own camera-solve
+        points, or, for an untrusted frame, has a median error above 10 %.
+
+      Trusted means the patch search accepted at least one patch there. *(tested on CPU)*
+- [ ] **T23 Measure walls on real footage.** Train Bedroom A before with `--priors depth` and
+      `--priors walls` from the same solve. Compare held-out PSNR and the plain walls in SuperSplat,
+      and record changed frames, world planes and depth-prior fallbacks from `train.json`.
+      *(2 H100 runs + 1 CPU walls pass)*
+- [ ] **T24 Per-frame bas-relief solve.** Port Voxelis's four-number (a, b, c, d) change per frame,
+      scored by cross-correlation tables over 32 sources, with its halves and tile self-check.
+      Also port its facet refits and its projection and plane-registration fallbacks for failed
+      frames. This would replace the patch search as the trust signal. Large: about 5,000 lines
+      in Voxelis. Do it only if T23 shows the patch search trusts too few frames.
+- [ ] **T25 Reuse depth priors across jobs.** Like Voxelis's "start a job from an earlier job's
+      frames, cameras and depth": reuse `geometry/depth.npz` when a retrain or a placement uses the
+      same scene, so only the walls pass and training run again.
+
 ## 3. Order if time runs short
 
 Must have: T1, T2, T3, T5, T6, T8, T9, T13, T15, T18 (bedroom only).

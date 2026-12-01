@@ -113,7 +113,7 @@ def train(scene_dir: Path, out_ply: Path, settings: dict) -> dict:
             prior_info["used"] = "depth"
             if mode == "walls":
                 prior_info["walls"] = walls_for_scene(root)
-                if prior_info["walls"]["refined_patches"]:
+                if prior_info["walls"].get("changed_frames", prior_info["walls"]["refined_patches"]):
                     prior_info["used"] = "walls"
                 else:
                     prior_info["warning"] = "No wall patches passed the multi-view agreement check."

@@ -69,6 +69,6 @@ def depth_priors(commit: str, run_id: str, placed: bool) -> dict:
 def wall_priors(commit: str, run_id: str, placed: bool) -> dict:
     runs_volume.reload()
     report = walls_for_scene(_root(commit, run_id, placed))
-    if report["refined_patches"]:
+    if report.get("changed_frames", report["refined_patches"]):
         runs_volume.commit()
     return report
