@@ -175,10 +175,11 @@ Cut first: T10, T16, T19, T20. T11 can be a constant change without the CLI flag
   expected; T20 makes it a clear failure.
 - **Depth priors can bend geometry** when MoGe-2 misreads glass or mirrors. Fall back to `--priors
   none` for those scenes and note it in the report.
-- **Modal capacity.** H100 and H200 workers were preempted once in this batch. Make the batch runner
-  resume a run from its last finished step, and never leave a local CLI dying with apps still running
-  (four orphaned trainings were stopped by hand on 2026-12-01) *Done in code (tested on CPU, not yet seen on Modal):*
-  SIGTERM/SIGHUP stop a command's Modal apps, and a re-run reuses a training that already finished.
+- **Modal capacity.** H100 and H200 workers were preempted once in this batch. Four orphaned
+  trainings were stopped by hand on 2026-12-01. The CLI handles SIGTERM and SIGHUP like Ctrl-C,
+  giving the Modal SDK time to disconnect. A retry can reuse finished training with matching
+  settings, including after repeated download failures. Cleanup and validation then run again.
+  Interruption and retries were tested on CPU with fakes. Live Modal shutdown is unverified.
 - **Diff threshold overfitting.** Tune on Bedroom A only, then check without retuning on Corridor
   and the lounge, and keep the no-change controls in every run.
 

@@ -309,8 +309,9 @@ class _Run:
             return None
         failure = prev.get("failure") if isinstance(prev.get("failure"), dict) else {}
         train = read_step_report(self.paths, "train") or {}
-        if failure.get("stage") == "train" and (train.get("counts") or {}).get("resumed"):
-            return None  # one resume only: a resumed run that failed its train step trains again
+        counts = train.get("counts")
+        if isinstance(counts, dict) and counts.get("run_id") == run_id and counts.get("resume_unusable") is True:
+            return None
         if prev.get("status") is None or (prev.get("status") == "failed" and failure.get("stage") in RESUMABLE_STAGES):
             return run_id
         return None
@@ -322,9 +323,16 @@ class _Run:
         modal, finished, resumed = None, None, ()
         candidate = self.unfinished_run()
         if candidate is not None:
-            modal = self.tracker.wrap(self.modal_factory())
-            ask = getattr(modal, "finished_training", None)
-            finished = ask(self.req.commit_name, candidate, settings_dict(self.settings.train)) if ask else None
+            self.report.run_id = candidate  # keep the checkpoint if the lookup is interrupted or unavailable
+            try:
+                modal = self.tracker.wrap(self.modal_factory())
+                ask = getattr(modal, "finished_training", None)
+                if ask is not None:
+                    finished = ask(self.req.commit_name, candidate, settings_dict(self.settings.train))
+            except Exception as exc:
+                raise StageError(
+                    "train", f"could not check Modal training run {candidate} ({type(exc).__name__})", ADVICE_DOWNLOAD
+                ) from exc
         if finished is not None:
             run_id = candidate
             resumed = (f"resumed run {run_id}: its training had already finished on Modal",)
@@ -395,7 +403,6 @@ class _Run:
                     self.child_runner, self.raw_child_runner = self.tracker.wrap(runner), runner
                 if finished is not None:
                     result = finished
-                    step.counts["resumed"] = True
                 else:
                     modal.upload_scene(paths.scene, commit, run_id)
                     result = modal.train(commit, run_id, settings_dict(self.settings.train))
@@ -414,9 +421,14 @@ class _Run:
             digest = hashlib.sha256()
             try:
                 with atomic_open(paths.trained) as f:
-                    modal.download_splat(commit, run_id, _HashingWriter(f, digest))
+                    try:
+                        modal.download_splat(commit, run_id, _HashingWriter(f, digest))
+                    except FileNotFoundError:
+                        step.counts["resume_unusable"] = True
+                        raise
                     step.counts["downloaded_sha256"] = digest.hexdigest()
                     if digest.hexdigest() != result.sha256:
+                        step.counts["resume_unusable"] = True
                         # Raised inside the atomic write, so the download is unlinked (11.9).
                         raise _DownloadMismatch
             except _DownloadMismatch:
@@ -509,7 +521,8 @@ def run_commit(
 
     paths.root.mkdir(parents=True, exist_ok=True)
     run = _Run(req, paths, tools, settings, sha, clock)
-    run.write_report()  # status null, before the frames step (2.4)
+    if state is not FolderState.CAMERAS_DONE:
+        run.write_report()  # status null, before the frames step (2.4)
     try:
         if state is FolderState.CAMERAS_DONE:
             run.reuse_cameras()
@@ -524,12 +537,14 @@ def run_commit(
         scene = paths.scene.absolute()
         advice = tuple(x for x in (run.report.capture_warning, run.reuse_note) if x)
         if req.until == "cameras":
-            run.finish("cameras_done")
+            if run.unfinished_run() is None:
+                run.finish("cameras_done")
             return RunOutcome(EXIT_OK, (f"cameras done: {scene}", f"report: {paths.report.absolute()}", *advice), ())
 
         run.stage = "train"
         if not req.local and not approved(env):  # the one Spend_Gate check of a Modal run (9.1)
-            run.finish("ready_to_train")
+            if run.unfinished_run() is None:
+                run.finish("ready_to_train")
             again = f"{ENV_VAR}=1 uv run revenant commit {shlex.quote(req.video_arg)} --name {req.commit_name}"
             if settings.train.prior_mode != "none":
                 again += f" --priors {shlex.quote(settings.train.prior_mode)}"
@@ -545,8 +560,9 @@ def run_commit(
     except KeyboardInterrupt:
         # Recorded so the next run of the same command knows where this one stopped; the CLI
         # turns the interrupt into its exit code after the Modal apps have been stopped.
-        run.report.failure = {"stage": run.stage, "description": "interrupted"}
-        run.finish("failed")
+        if state is not FolderState.CAMERAS_DONE or run.report.run_id is not None:
+            run.report.failure = {"stage": run.stage, "description": "interrupted"}
+            run.finish("failed")
         raise
     except Exception as exc:
         run.report.failure = _failure_record(run.stage, exc)

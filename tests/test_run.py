@@ -866,6 +866,8 @@ def test_a_finished_training_is_resumed_after_a_failed_download(tmp_path: Path) 
     assert commit(video, outputs, tools, env=APPROVED).exit_code == 1
     first = read_json(paths.report)["run_id"]
 
+    assert commit(video, outputs, tools, env=APPROVED).exit_code == 1
+    assert modal.methods.count("train") == 1
     modal.fail, modal.calls = None, []
     out = commit(video, outputs, tools, env=APPROVED)
     assert out.exit_code == 0
@@ -917,18 +919,55 @@ def test_other_settings_or_a_completed_commit_train_again(tmp_path: Path) -> Non
     assert read_json(paths.report)["run_ids"] == [first, second, read_json(paths.report)["run_id"]]
 
 
-def test_a_resumed_run_that_fails_its_train_step_trains_again(tmp_path: Path) -> None:
+def test_a_resumed_run_with_a_bad_splat_trains_again(tmp_path: Path) -> None:
+    video, outputs = make_video(tmp_path / "in"), tmp_path / "outputs"
+    paths = run_paths(outputs, COMMIT)
+    modal = ResumableModal(fail="download_splat", wrong_sha=True)
+    tools, _ = full_tools(modal)
+    assert commit(video, outputs, tools, env=APPROVED).exit_code == 1
+    modal.fail = None
+    assert commit(video, outputs, tools, env=APPROVED).exit_code == 1
+    assert modal.methods.count("train") == 1
+    assert read_json(paths.step_report("train"))["counts"]["resume_unusable"] is True
+    modal.wrong_sha = False
+    assert commit(video, outputs, tools, env=APPROVED).exit_code == 0
+    assert modal.methods.count("train") == 2
+    assert len(read_json(paths.report)["run_ids"]) == 2
+
+
+@pytest.mark.parametrize("error", [ConnectionError, KeyboardInterrupt])
+def test_a_failed_lookup_keeps_the_previous_training(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: type[BaseException]
+) -> None:
     video, outputs = make_video(tmp_path / "in"), tmp_path / "outputs"
     paths = run_paths(outputs, COMMIT)
     modal = ResumableModal(fail="download_splat")
     tools, _ = full_tools(modal)
-    assert commit(video, outputs, tools, env=APPROVED).exit_code == 1  # trains, download fails
-    assert commit(video, outputs, tools, env=APPROVED).exit_code == 1  # resumes, download fails again
+    assert commit(video, outputs, tools, env=APPROVED).exit_code == 1
+    first = read_json(paths.report)["run_id"]
+
+    def fail(*args: object) -> None:
+        raise error
+
+    with monkeypatch.context() as patch:
+        patch.setattr(modal, "finished_training", fail)
+        if error is KeyboardInterrupt:
+            with pytest.raises(KeyboardInterrupt):
+                commit(video, outputs, tools, env=APPROVED)
+        else:
+            result = commit(video, outputs, tools, env=APPROVED)
+            assert result.exit_code == 1
+            assert f"could not check Modal training run {first}" in result.stderr[0]
+    assert read_json(paths.report)["run_id"] == first
     assert modal.methods.count("train") == 1
+
+    assert commit(video, outputs, tools, env={}).exit_code == 3
+    assert commit(video, outputs, tools, env={}, until="cameras").exit_code == 0
+    assert read_json(paths.report)["run_id"] == first
     modal.fail = None
-    assert commit(video, outputs, tools, env=APPROVED).exit_code == 0  # no second resume
-    assert modal.methods.count("train") == 2
-    assert len(read_json(paths.report)["run_ids"]) == 2
+    assert commit(video, outputs, tools, env=APPROVED).exit_code == 0
+    assert modal.methods.count("train") == 1
+    assert read_json(paths.report)["run_ids"] == [first]
 
 
 def test_a_local_run_or_a_run_without_finished_training_is_not_resumed(tmp_path: Path) -> None:

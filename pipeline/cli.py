@@ -26,7 +26,7 @@ from pipeline.tools import ColmapCli, FfmpegDecoder, FfprobeTool, ModalTool, Sub
 EXIT_USAGE = 2
 EXIT_READY = 3
 EXIT_INTERRUPTED = 130  # 128 + SIGINT, as a shell reports Ctrl-C
-INTERRUPTED = "interrupted: any Modal app this command started was stopped; run the same command again to go on"
+INTERRUPTED = "interrupted: run the same command again to continue"
 REMOTE_CAMERAS = True  # tests turn this off and use fakes locally
 
 

@@ -316,6 +316,39 @@ def test_finished_training_needs_the_same_settings_and_a_train_report(stubs: typ
     assert stubs.train.calls == []
 
 
+def test_finished_training_propagates_volume_errors(
+    stubs: types.SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unavailable(path: str) -> Iterator[bytes]:
+        raise ConnectionError(path)
+
+    monkeypatch.setattr(stubs.volume, "read_file", unavailable)
+    with pytest.raises(ConnectionError):
+        _client().finished_training(COMMIT, RUN_ID, {})
+
+
+def test_training_propagates_interrupt_after_modal_disconnects(
+    stubs: types.SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    disconnected = []
+
+    @contextlib.contextmanager
+    def run() -> Iterator[None]:
+        try:
+            yield
+        except KeyboardInterrupt:
+            disconnected.append(True)  # Modal disconnects here and suppresses the interrupt
+
+    def interrupted(*args: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(stubs.module.app, "run", run)
+    monkeypatch.setattr(stubs.train, "remote", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        _client().train(COMMIT, RUN_ID, {})
+    assert disconnected == [True]
+
+
 def test_a_diff_that_stopped_after_its_placed_training_only_cleans_again(
     stubs: types.SimpleNamespace, tmp_path: Path
 ) -> None:
