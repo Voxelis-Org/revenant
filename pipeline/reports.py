@@ -121,7 +121,7 @@ def finish_step_report(
     *,
     status: StepStatus,
     seconds: float,
-    error: StageError | Exception | None,
+    error: BaseException | None,
 ) -> StepReport:
     """Set the outcome. `success` never carries an error; `failed` always does."""
     if status not in ("success", "failed"):

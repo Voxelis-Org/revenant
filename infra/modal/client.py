@@ -14,15 +14,23 @@ The errors of Modal calls (including FunctionTimeoutError at 3600 s) propagate u
 
 from __future__ import annotations
 
+import io
+import json
 import re
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 
 from pipeline.paths import cameras_job_id, run_paths, volume_run_dir
 from pipeline.reports import SHA256_HEX, read_report
+from pipeline.run import SCENE_FILES
+from pipeline.settings import FrameSettings
 from pipeline.splat_view import view_name
 from pipeline.tools import TrainCallResult
+
+REQUEST_FILE = "request.json"  # the train settings a run was started with (see finished_training)
 
 
 class ModalClient:
@@ -46,12 +54,16 @@ class ModalClient:
             batch.put_directory(str(sparse), str(remote / "sparse" / "0"))
 
     def train(self, commit_name: str, run_id: str, settings: dict) -> TrainCallResult:
-        """One `train.remote` call inside an ephemeral run of the app (images build on first use)."""
-        expected = str(volume_run_dir(commit_name, run_id))
-        import modal
+        """One `train.remote` call inside an ephemeral run of the app (images build on first use).
 
+        The settings go to `request.json` next to the scene first, so `finished_training` can
+        later tell whether a training on the volume is the one this command asks for."""
+        expected = str(volume_run_dir(commit_name, run_id))
+        request = json.dumps(_plain(settings), sort_keys=True).encode()
+        with self._app.runs_volume.batch_upload(force=True) as batch:
+            batch.put_file(io.BytesIO(request), f"{expected}/{REQUEST_FILE}")
         geometry = _prepare_geometry(commit_name, run_id, settings.get("prior_mode", "none"))
-        with modal.enable_output(), self._app.app.run():
+        with _run_app(self._app.app):
             extra = {"prior_info": geometry} if geometry else {}
             out = self._app.train.remote(commit_name, run_id, dict(settings), **extra)
         if not isinstance(out, dict) or not {"sha256", "report", "volume_path"} <= out.keys():
@@ -59,6 +71,23 @@ class ModalClient:
         if out["volume_path"] != expected:
             raise RuntimeError(f"the Trainer wrote to {out['volume_path']!r}, expected {expected!r}")
         return TrainCallResult(sha256=str(out["sha256"]), report=dict(out["report"]), volume_path=expected)
+
+    def finished_training(self, commit_name: str, run_id: str, settings: dict) -> TrainCallResult | None:
+        """The result of a training of this run that already finished on the volume with these
+        settings, or None. A local command that died after Modal finished (a closed laptop, a
+        killed batch, a failed download) can then go on without paying for the training again."""
+        remote = volume_run_dir(commit_name, run_id)
+        try:
+            request = json.loads(_read_all(self._app.runs_volume, remote / REQUEST_FILE))
+            if request != _plain(settings):
+                return None
+            report = json.loads(_read_all(self._app.runs_volume, remote / "train.json"))
+        except (FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError):
+            return None
+        sha = report.get("sha256") if isinstance(report, dict) else None
+        if not isinstance(sha, str) or SHA256_HEX.fullmatch(sha) is None:
+            return None
+        return TrainCallResult(sha256=sha, report=report, volume_path=str(remote))
 
     def download_splat(self, commit_name: str, run_id: str, out: BinaryIO) -> None:
         """Stream `runs/<commit>/<run_id>/splat/trained.ply` into `out`, chunk by chunk."""
@@ -71,19 +100,42 @@ class ModalClient:
         return ModalChildRunner(self._app, commit_name, run_id)
 
 
+@contextmanager
+def _run_app(app: object) -> Iterator[None]:
+    """Let Modal disconnect on Ctrl-C and propagate the interrupt if its context suppresses it."""
+    import modal
+
+    interrupted = None
+    with modal.enable_output(), app.run():
+        try:
+            yield
+        except KeyboardInterrupt as exc:
+            interrupted = exc
+            raise
+    if interrupted is not None:
+        raise interrupted
+
+
+def _plain(value: object) -> object:
+    """JSON types only (tuples become lists), so settings compare equal after a round trip."""
+    return json.loads(json.dumps(value, sort_keys=True))
+
+
+def _read_all(volume: object, remote: PurePosixPath) -> bytes:
+    return b"".join(volume.read_file(str(remote)))
+
+
 def _prepare_geometry(commit: str, run_id: str, mode: str, *, placed: bool = False) -> dict | None:
     """Record what ran now, so a stale prior from an earlier placement cannot be picked up."""
     if mode == "none":
         return None
     if mode not in ("depth", "walls"):
         raise ValueError(f"invalid prior mode {mode!r}")
-    import modal
-
     report = {"requested": mode, "used": "none"}
     try:
         from infra.modal import geometry
 
-        with modal.enable_output(), geometry.app.run():
+        with _run_app(geometry.app):
             depth = geometry.depth_priors.remote(commit, run_id, placed)
             report["depth"] = depth
             if not depth["fitted_frames"]:
@@ -121,8 +173,6 @@ class ModalChildRunner:
         self.remote = volume_run_dir(commit_name, run_id)
 
     def run(self, step: str, run_root: Path, simulated: bool) -> int:
-        import modal
-
         from pipeline.fsutil import atomic_open, atomic_write_json
 
         if step not in ("clean", "check"):
@@ -133,7 +183,7 @@ class ModalChildRunner:
         if local_report.is_file():
             with app.runs_volume.batch_upload(force=True) as batch:
                 batch.put_file(str(local_report), str(self.remote / "report.json"))
-        with modal.enable_output(), app.app.run():
+        with _run_app(app.app):
             out = app.child_step.remote(self.commit_name, self.run_id, step)
         if isinstance(out.get("report"), dict):
             atomic_write_json(run_root / "reports" / f"{step}.json", out["report"])
@@ -200,39 +250,107 @@ def _download(volume: object, remote: PurePosixPath, local: Path) -> None:
             f.write(chunk)
 
 
+def _camera_report(volume: object, path: PurePosixPath, video_sha256: str, status: str) -> dict | None:
+    try:
+        report = json.loads(_read_all(volume, path))
+    except (FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    if isinstance(report, dict) and report.get("video_sha256") == video_sha256 and report.get("status") == status:
+        return report
+    return None
+
+
+def _cached_camera_files(
+    volume: object, prefix: PurePosixPath, video_sha256: str, frame_cap: int
+) -> list[PurePosixPath] | None:
+    """Find a completed camera solve with its original frames and both COLMAP models."""
+    summary = _camera_report(volume, prefix / "report.json", video_sha256, "cameras_done")
+    if summary is None or summary.get("commit_name") != prefix.name:
+        return None
+    frames = _camera_report(volume, prefix / "reports" / "frames.json", video_sha256, "success")
+    settings = frames.get("settings") if frames is not None else None
+    if not isinstance(settings, dict) or settings.get("frame_cap") != frame_cap:
+        return None
+    cameras = _camera_report(volume, prefix / "reports" / "cameras.json", video_sha256, "success")
+    if cameras is None or cameras.get("completed") is not True:
+        return None
+    counts = cameras.get("counts")
+    solve_check = counts.get("solve_check") if isinstance(counts, dict) else None
+    dropped = solve_check.get("dropped", 0) if isinstance(solve_check, dict) else 0
+    selected = summary.get("selected_frames")
+    if type(selected) is not int or type(dropped) is not int or not 0 <= dropped < selected:
+        return None
+
+    try:
+        files = _volume_files(volume, prefix)
+    except FileNotFoundError:
+        return None
+    names = {rel.as_posix() for rel in files}
+    required = {"report.json", "reports/frames.json", "reports/cameras.json"}
+    required.update(f"{folder}/{name}" for folder in ("scene/sparse/0", "colmap/solved") for name in SCENE_FILES)
+    if not required <= names:
+        return None
+    picked = {rel.name for rel in files if rel.parent.as_posix() == "frames"}
+    matched = {rel.name for rel in files if rel.parent.as_posix() == "match"}
+    placed = {rel.name for rel in files if rel.parent.as_posix() == "scene/images"}
+    if (
+        not placed
+        or not placed <= picked
+        or picked != matched
+        or len(picked) != selected - dropped  # solve check removes dropped originals and their matching copies
+        or len(placed) != summary.get("kept_images")
+    ):
+        return None
+    return files
+
+
 def remote_cameras(
     video: Path, commit_name: str, video_sha256: str, run_root: Path, frame_cap: int | None = None
 ) -> tuple[int, list[str], list[str]]:
-    """Upload the video, run probe + frames + cameras on Modal (at most `frame_cap` frames; the
-    default FrameSettings when None), and download the Run_Folder's reports, scene, original and
-    grey frames, solved model and logs into the local Run_Folder."""
-    import modal
-
+    """Reuse or run frames and cameras on Modal, then download the completed scene and reports."""
     import infra.modal.app as modal_app
 
     job = cameras_job_id(video_sha256)
     remote = volume_run_dir(commit_name, job)
-    name = video.name if _SAFE_NAME.fullmatch(video.name) else "video" + "".join(video.suffixes[-1:])
-    with modal_app.runs_volume.batch_upload(force=True) as batch:
-        batch.put_file(str(video), str(remote / "video" / name))
-    with modal.enable_output(), modal_app.app.run():
-        out = modal_app.cameras_step.remote(commit_name, job, name, frame_cap)
     prefix = remote / "outputs" / commit_name
-    wanted = ("report.json", "reports/", "scene/", "frames/", "match/", "colmap/solved/", "colmap/logs/", "logs/")
-    files = [
-        rel
-        for rel in _volume_files(modal_app.runs_volume, prefix)
-        if any(rel.as_posix() == w or rel.as_posix().startswith(w) for w in wanted)
-    ]
-    # One request per file: run several at once (about 300 small files per commit). The reports
-    # come last, so a download cut short never leaves a Run_Folder that looks finished.
-    last = [r for r in files if r.as_posix() == "report.json" or r.as_posix().startswith("reports/")]
-    first = [r for r in files if r not in last]
+    volume = modal_app.runs_volume
+    cap = FrameSettings().frame_cap if frame_cap is None else frame_cap
+    files = _cached_camera_files(volume, prefix, video_sha256, cap)
+    if files is None:
+        name = video.name if _SAFE_NAME.fullmatch(video.name) else "video" + "".join(video.suffixes[-1:])
+        with volume.batch_upload(force=True) as batch:
+            batch.put_file(str(video), str(remote / "video" / name))
+        with _run_app(modal_app.app):
+            out = modal_app.cameras_step.remote(commit_name, job, name, frame_cap)
+        if int(out["exit_code"]) == 0:
+            files = _cached_camera_files(volume, prefix, video_sha256, cap)
+            if files is None:
+                return 1, [], ["cameras: Modal returned an incomplete solve. Run the same command to try again."]
+        else:
+            files = _volume_files(volume, prefix)
+    else:
+        out = {"exit_code": 0, "stdout": [], "stderr": []}
+
+    root = Path(run_root)
+
+    def download(rel: PurePosixPath) -> None:
+        _download(volume, prefix / rel, root / rel)
+
+    # The camera step report makes the local folder reusable. Publish it only after all
+    # payload and other reports have been downloaded.
+    payload_dirs = ("scene/", "frames/", "match/", "colmap/solved/", "colmap/logs/", "logs/")
+    payload = [rel for rel in files if rel.as_posix().startswith(payload_dirs)]
     with ThreadPoolExecutor(max_workers=8) as pool:
-        list(pool.map(lambda rel: _download(modal_app.runs_volume, prefix / rel, Path(run_root) / rel), first))
-    for rel in sorted(last, key=lambda r: r.as_posix() == "report.json"):
-        _download(modal_app.runs_volume, prefix / rel, Path(run_root) / rel)
-    local_report = str((Path(run_root) / "report.json").absolute())
+        list(pool.map(download, payload))
+    cameras_report = PurePosixPath("reports/cameras.json")
+    for rel in files:
+        if rel.parent.as_posix() == "reports" and rel != cameras_report:
+            download(rel)
+    for rel in (PurePosixPath("report.json"), cameras_report):
+        if rel in files:
+            download(rel)
+
+    local_report = str((root / "report.json").absolute())
 
     def local(line: str) -> str:  # the container's report path means nothing on this machine
         return f"report: {local_report}" if line.startswith("report: ") else line
@@ -276,11 +394,9 @@ def remote_diff(
     """On Modal: register the newer commit into the older one's frame (joint solve), train the
     newer commit again on the joint poses in that frame (place.py), clean it, and diff. Writes
     registration.json, placed.json, diff.json, and when made diff.ply, newer_aligned.ply and
-    older_shown.ply into `out_dir`."""
-    import json
+    older_shown.ply into `out_dir`. placed.json is written as soon as the placed training ends,
+    so a command that dies during the cleanup or the diff does not pay for that training again."""
     import secrets
-
-    import modal
 
     import infra.modal.app as modal_app
     from infra.reconstruction import used_prior_mode
@@ -315,7 +431,7 @@ def remote_diff(
     for name in ("diff.ply", "newer_aligned.ply", "older_shown.ply"):
         (out_dir / name).unlink(missing_ok=True)
     geometry_matched = True
-    with modal.enable_output(), modal_app.app.run():
+    with _run_app(modal_app.app):
         if reuse is None:
             registration = dict(
                 modal_app.register_step.remote(newer, job),
@@ -330,12 +446,16 @@ def remote_diff(
             result = {"ok": False, "reason": registration.get("reason"), "counts": {}}
         else:
             cached = placed_prev.get("settings")
-            reuse_placed = (
+            same_placed = (
                 placed_prev.get("reg_id") == registration["reg_id"]
                 and isinstance(cached, dict)
                 and {**defaults, **cached} == settings
             )
-            geometry = None if reuse_placed else _prepare_geometry(newer, job, settings["prior_mode"], placed=True)
+            trained = placed_prev.get("train") if same_placed else None
+            reuse_placed = trained is not None and placed_prev.get("clean") is not None
+            geometry = (
+                None if trained is not None else _prepare_geometry(newer, job, settings["prior_mode"], placed=True)
+            )
             if geometry and geometry["used"] != settings["prior_mode"]:
                 geometry_matched = False
                 placed_file.unlink(missing_ok=True)
@@ -348,10 +468,12 @@ def remote_diff(
                 }
             else:
                 if not reuse_placed:
-                    extra = {"prior_info": geometry} if geometry else {}
-                    train = modal_app.train_placed.remote(newer, job, settings, **extra)
-                    clean = modal_app.clean_placed.remote(newer, job)
-                    placed = {"reg_id": registration["reg_id"], "settings": settings, "train": train, "clean": clean}
+                    placed = {"reg_id": registration["reg_id"], "settings": settings, "train": trained, "clean": None}
+                    if trained is None:
+                        extra = {"prior_info": geometry} if geometry else {}
+                        placed["train"] = modal_app.train_placed.remote(newer, job, settings, **extra)
+                        atomic_write_json(placed_file, json.loads(json.dumps(placed, default=str)))
+                    placed["clean"] = modal_app.clean_placed.remote(newer, job)
                     atomic_write_json(placed_file, json.loads(json.dumps(placed, default=str)))
                 options = {"repeat_before": repeat_before} if repeat_before is not None else {}
                 result = modal_app.diff_step.remote(older, older_run, newer, job, **options)
@@ -377,13 +499,11 @@ def remote_diff(
 def remote_render_views(older: str, older_run: str, newer: str, out_dir: Path, count: int = 6) -> list[Path]:
     """Sheets of a finished diff rendered on Modal (photo, older, newer, diff) from `count` of the
     older commit's cameras, saved as `out_dir/views/<frame>.png`."""
-    import modal
-
     import infra.modal.app as modal_app
     from pipeline.fsutil import atomic_write_bytes
     from pipeline.paths import diff_job_id
 
-    with modal.enable_output(), modal_app.app.run():
+    with _run_app(modal_app.app):
         sheets = modal_app.render_views.remote(older, older_run, newer, diff_job_id(older), count)
     saved = []
     for name, data in sorted(sheets.items()):

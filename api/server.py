@@ -26,6 +26,7 @@ from pipeline.project import OUTPUTS_ENV
 from pipeline.spend_gate import ENV_VAR, approved
 
 HOST = "127.0.0.1"
+JOB_SHUTDOWN_TIMEOUT = 30  # give the CLI time to disconnect from Modal and write its report
 _PACKAGE_DIR = Path(__file__).resolve().parent
 _BUNDLED_WEB = _PACKAGE_DIR / "_web"
 WEB_DIR = _BUNDLED_WEB if _BUNDLED_WEB.is_dir() else _PACKAGE_DIR.parent / "web"
@@ -119,5 +120,6 @@ def _serve(
     except KeyboardInterrupt:
         pass
     finally:
-        queue.stop()
+        if not queue.stop(timeout=JOB_SHUTDOWN_TIMEOUT, interrupt_running=True):
+            print("The active Revenant job is still shutting down.", file=sys.stderr)
     return 0

@@ -11,6 +11,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import signal
 from dataclasses import dataclass, field
 from pathlib import Path
 from wsgiref.util import FileWrapper, setup_testing_defaults
@@ -1127,6 +1128,24 @@ def test_serve_wires_the_queue_and_app_and_stops_on_ctrl_c(
     assert seen["root"] == {"api": "/api/v1"}
     out = capsys.readouterr().out.splitlines()
     assert out == [f"Revenant API on http://127.0.0.1:{seen['port']}/api/v1 ({SPEND_HINT})"]
+
+
+@pytest.mark.parametrize("command", ["serve", "gui"])
+@pytest.mark.skipif(os.name != "posix", reason="POSIX SIGTERM")
+def test_server_cli_handles_sigterm(command: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    interrupted = []
+    monkeypatch.setenv("REVENANT_OUTPUTS", str(tmp_path))
+    monkeypatch.setattr(api.server, "WEB_DIR", tmp_path / "no-web")
+    monkeypatch.setattr(api.server.SubprocessLauncher, "interrupt", lambda self: interrupted.append(True))
+
+    def serve_forever(self) -> None:
+        assert callable(signal.getsignal(signal.SIGTERM))
+        os.kill(os.getpid(), signal.SIGTERM)
+        pytest.fail("the server continued after SIGTERM")
+
+    monkeypatch.setattr(api.server.ThreadingWSGIServer, "serve_forever", serve_forever)
+    assert cli.main([command, "--port", "0"]) == 0
+    assert interrupted == [True]
 
 
 def test_serve_prints_the_web_app_address_when_web_exists(

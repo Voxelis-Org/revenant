@@ -5,17 +5,19 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import signal
 import sys
+import threading
 import time
-from collections.abc import Sequence
-from contextlib import nullcontext
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from pipeline.errors import ToolFailure, UsageError
 from pipeline.fsutil import atomic_write_json, file_lock, reset_dir, sha256_file
 from pipeline.paths import COMMIT_NAME, NAME_JOIN, diff_dir, outputs_root, run_paths
 from pipeline.project import OUTPUTS_ENV, Project, find_project, init_project
-from pipeline.reports import read_report
+from pipeline.reports import Report, read_report, utc_now, write_report
 from pipeline.run import FolderState, RunRequest, folder_state, run_commit
 from pipeline.settings import DEFAULT_PRESET, PRESETS, PRIOR_MODES, parse_train_options, preset_settings
 from pipeline.spend_gate import ENV_VAR, approved
@@ -23,6 +25,8 @@ from pipeline.tools import ColmapCli, FfmpegDecoder, FfprobeTool, ModalTool, Sub
 
 EXIT_USAGE = 2
 EXIT_READY = 3
+EXIT_INTERRUPTED = 130  # 128 + SIGINT, as a shell reports Ctrl-C
+INTERRUPTED = "interrupted: run the same command again to continue"
 REMOTE_CAMERAS = True  # tests turn this off and use fakes locally
 
 
@@ -142,11 +146,42 @@ def main(argv: Sequence[str] | None = None) -> int:
     except SystemExit as exc:  # usage line already printed to stderr (1.8)
         return exc.code if isinstance(exc.code, int) else EXIT_USAGE
 
+    job_command = args.command in ("commit", "diff")
+    serve_command = args.command in ("serve", "gui")
     try:
-        return _dispatch(args)
+        with _terminate_as_interrupt(job_command or serve_command):
+            return _dispatch(args)
     except (UsageError, OSError, ToolFailure) as exc:
         print(str(exc), file=sys.stderr)
         return EXIT_USAGE
+    except KeyboardInterrupt:
+        if not job_command:
+            raise
+        print(INTERRUPTED, file=sys.stderr)
+        return EXIT_INTERRUPTED
+
+
+@contextmanager
+def _terminate_as_interrupt(active: bool) -> Iterator[None]:
+    """Unwind CLI jobs and the server on termination, allowing cleanup after the first signal."""
+    signals = [signal.SIGINT, signal.SIGTERM]
+    if hasattr(signal, "SIGHUP"):
+        signals.append(signal.SIGHUP)
+    if not active or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def interrupt(signum: int, frame: object) -> None:
+        for s in signals:
+            signal.signal(s, signal.SIG_IGN)
+        raise KeyboardInterrupt
+
+    previous = {s: signal.signal(s, interrupt) for s in signals}
+    try:
+        yield
+    finally:
+        for s, handler in previous.items():
+            signal.signal(s, handler)
 
 
 def _dispatch(args: argparse.Namespace) -> int:
@@ -326,6 +361,9 @@ def _remote_cameras(video: Path, name: str, root: Path, frame_cap: int) -> int |
     from infra.modal.client import remote_cameras
 
     paths.root.mkdir(parents=True, exist_ok=True)
+    if read_report(paths) is None:
+        # Keep the video's identity even if the download or a later reset of reports/ is interrupted.
+        write_report(paths, Report(name, video.name, sha, started_at=utc_now()))
     for folder in (paths.frames, paths.match, paths.colmap, paths.scene, paths.reports):
         reset_dir(paths.root, folder)
     code, out, err = remote_cameras(video, name, sha, paths.root, frame_cap)

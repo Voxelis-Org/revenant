@@ -472,7 +472,7 @@ def solve_cameras(
         report.counts["scene_images"] = len(scene.names)
         report.counts["scene_points3d"] = point_count
     except BaseException as exc:
-        finish_step_report(report, status="failed", seconds=time.monotonic() - start, error=exc)  # type: ignore[arg-type]
+        finish_step_report(report, status="failed", seconds=time.monotonic() - start, error=exc)
         write_step_report(paths, report)
         raise
     finish_step_report(report, status="success", seconds=time.monotonic() - start, error=None)

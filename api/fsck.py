@@ -29,9 +29,10 @@ from typing import Literal
 
 from api.common import DIFF_FILES, JOB_ID, JOBS_FOLDER, PLACES_FOLDER, UPLOADS_FOLDER
 from api.jobs import ACTIVE, STATES
+from pipeline.colmap_io import REQUIRED_FILES
 from pipeline.errors import PlyFormatError
 from pipeline.fsutil import inside, sha256_file
-from pipeline.paths import COMMIT_NAME, DIFFS_FOLDER, NAME_JOIN
+from pipeline.paths import COMMIT_NAME, DIFFS_FOLDER, NAME_JOIN, diff_dir
 from pipeline.reports import RUN_STATUSES, SHA256_HEX
 from pipeline.splat_ply import parse_header
 
@@ -416,8 +417,19 @@ class _Checker:
             )
             return
         older, newer = parts
-        redo = f"rerun `revenant diff {older} {newer}` (spends Modal)"
         data = _read(folder / "report.json")
+        report = _obj(data)
+        repeat_name = _str(_obj(report.get("repeat_before")).get("commit"))
+        if repeat_name and (
+            COMMIT_NAME.fullmatch(repeat_name) is None or NAME_JOIN in repeat_name or repeat_name in (older, newer)
+        ):
+            repeat_name = None
+        local = report.get("backend") == "local"
+        local_flag = " --local" if local else ""
+        repeat_flag = f" --repeat-before {repeat_name}" if repeat_name else ""
+        cost = "" if local else " (spends Modal)"
+        command = f"revenant diff {older} {newer}{local_flag}{repeat_flag}"
+        redo = f"rerun `{command}`{cost}"
         if data is _MISSING:
             if self.active_diff(older, newer):
                 self.add("info", "diff-in-progress", "diff", ident, "has no report.json yet; its job is active", "")
@@ -430,12 +442,9 @@ class _Checker:
                     "has no report.json: the diff stopped before it finished, so nothing shows it",
                     redo + "; the registration is reused when the commits' runs are unchanged",
                 )
-            report: dict = {}
         elif data is _BAD:
             self.add("error", "bad-diff-report", "diff", ident, "report.json is not a readable JSON object", redo)
-            report = {}
         else:
-            report = data  # type: ignore[assignment]
             for key, want in (("older", older), ("newer", newer)):
                 if key in report and report[key] != want:
                     self.add(
@@ -458,8 +467,10 @@ class _Checker:
             )
         if report and not missing:
             self.check_stale(ident, older, newer, folder, report, redo)
+        if report.get("repeat_before") is not None:
+            self.check_repeat(older, ident, report, repeat_name, redo)
         if report.get("status") == "diff":
-            self.check_diff_files(ident, folder, report, redo)
+            self.check_diff_files(ident, folder, report, redo, f"rerun `{command} --views 3`{cost}")
 
     def check_stale(self, ident: str, older: str, newer: str, folder: Path, report: dict, redo: str) -> None:
         """registration reuse (infra/modal/client.py remote_diff) compares the recorded `older_run` and
@@ -502,7 +513,7 @@ class _Checker:
                 "diff",
                 ident,
                 "the diff does not record which runs it compared, so fsck cannot tell whether it is stale",
-                f"rerun `revenant diff {older} {newer}` once to record them",
+                redo + " once to record them",
             )
         placed = _read(folder / "placed.json")
         reg_id = _str(registration.get("reg_id"))
@@ -516,7 +527,94 @@ class _Checker:
                 redo + "; it trains the placed commit again",
             )
 
-    def check_diff_files(self, ident: str, folder: Path, report: dict, redo: str) -> None:
+    def check_repeat(self, older: str, ident: str, report: dict, name: str | None, redo: str) -> None:
+        """Check the repeat commit and placement using the metadata available on this machine."""
+        repeat = _obj(report["repeat_before"])
+        run_id, reg_id = _str(repeat.get("run_id")), _str(repeat.get("reg_id"))
+        backend = report.get("backend")
+        transforms = ("matrix", "joint_to_older")
+        if (
+            name is None
+            or run_id is None
+            or reg_id is None
+            or backend not in ("modal", "local")
+            or not all(isinstance(repeat.get(key), list) for key in transforms)
+        ):
+            self.add(
+                "warning",
+                "bad-repeat-reference",
+                "diff",
+                ident,
+                "report.json has incomplete or invalid repeat capture metadata",
+                "rerun the diff with --repeat-before and a completed, independently filmed repeat capture",
+            )
+            return
+
+        local_flag = " --local" if backend == "local" else ""
+        align = f"revenant diff {older} {name}{local_flag}"
+        realign = f"align the repeat capture with `{align}`, then {redo}"
+        if name not in self.commits:
+            self.add(
+                "warning",
+                "diff-missing-repeat",
+                "diff",
+                ident,
+                f"the repeat capture {name} is missing",
+                f"restore outputs/{name}, then {realign}",
+            )
+            return
+        current = _obj(self.commits[name])
+        if current.get("status") != "completed" or current.get("run_id") != run_id:
+            self.add(
+                "warning",
+                "stale-repeat",
+                "diff",
+                ident,
+                f"the diff used repeat capture {name} at run {run_id}, but that is no longer its completed run",
+                f"make sure {name} is a completed commit, then {realign}",
+            )
+            return
+
+        folder = diff_dir(self.root, older, name)
+        summary = {} if folder.is_symlink() else _obj(_read(folder / "report.json"))
+        reg = _obj(summary.get("registration"))
+        older_run = _obj(self.commits.get(older)).get("run_id")
+        same_alignment = (
+            summary.get("backend") == backend
+            and reg.get("ok") is True
+            and bool(reg.get("placed"))
+            and reg.get("reg_id") == _obj(summary.get("placed")).get("reg_id") == reg_id
+            and reg.get("newer_run") == run_id
+            and (older_run is None or reg.get("older_run") == older_run)
+            and all(reg.get(key) == repeat[key] for key in transforms)
+        )
+        if same_alignment and backend == "local":
+            cache = folder / "_local"
+            placed = cache / "placed"
+            sparse = placed / "scene" / "sparse" / "0"
+            same_alignment = (
+                _obj(_read(cache / "placed.json")).get("reg_id") == reg_id
+                and (placed / "clean.ply").is_file()
+                and all((sparse / entry).is_file() for entry in REQUIRED_FILES)
+            )
+        elif same_alignment:
+            # A stopped Modal rerun can leave a new registration beside the old summary.
+            latest = _obj(_read(folder / "registration.json"))
+            if latest:
+                same_alignment = latest.get("reg_id") == reg_id and all(
+                    latest.get(key) == repeat[key] for key in transforms
+                )
+        if not same_alignment:
+            self.add(
+                "warning",
+                "stale-repeat-alignment",
+                "diff",
+                ident,
+                f"the recorded {backend} alignment for repeat capture {name} is missing or has changed",
+                realign,
+            )
+
+    def check_diff_files(self, ident: str, folder: Path, report: dict, redo: str, redo_views: str) -> None:
         for name in DIFF_FILES:
             if not (folder / name).is_file():
                 severity: Severity = "error" if name == "diff.ply" else "warning"
@@ -530,7 +628,7 @@ class _Checker:
                     "diff",
                     ident,
                     f"report.json lists check sheet views/{v}, which is missing",
-                    f"rerun `revenant diff {ident.replace(NAME_JOIN, ' ')} --views 3` (spends Modal)",
+                    redo_views,
                 )
 
     # --- places ---

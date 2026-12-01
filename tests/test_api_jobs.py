@@ -11,6 +11,7 @@ import json
 import os
 import sys
 import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -616,3 +617,51 @@ def test_subprocess_launcher_logs_both_streams_and_returns_the_exit_code(
     assert code == 4
     text = log.read_text()
     assert "out hello ['x', 'y']" in text and "err" in text
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX SIGTERM")
+def test_shutdown_interrupts_the_active_cli_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ready = tmp_path / "child-ready"
+    script = """
+import sys
+import threading
+from pathlib import Path
+import pipeline.cli as cli
+
+def run_fake_job(args):
+    try:
+        Path(sys.argv[1]).touch()
+        threading.Event().wait(10)
+    finally:
+        print("child cleanup finished", flush=True)
+    return 0
+
+cli._dispatch = run_fake_job
+sys.exit(cli.main(["commit", "dummy.mp4", "--name", "b"]))
+"""
+    monkeypatch.setattr(SubprocessLauncher, "command", lambda self, args: [sys.executable, "-c", script, str(ready)])
+    q = JobQueue(tmp_path, SubprocessLauncher(), approved=True, env={})
+    first = q.submit_commit("b", video(tmp_path))
+    second = q.submit_diff("a", "b")
+    q.start()
+    try:
+        deadline = time.monotonic() + WAIT
+        while not ready.is_file() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert ready.is_file()
+    finally:
+        assert q.stop(timeout=WAIT, interrupt_running=True)
+
+    stopped = on_disk(tmp_path, first["id"])
+    assert stopped["exit_code"] == 130 and stopped["state"] == "failed"
+    assert "child cleanup finished" in q.log_tail(first["id"])
+    assert q.get(second["id"])["state"] == "queued" and q.run_next() is None
+
+
+def test_interruption_prevents_a_late_launch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    launcher = SubprocessLauncher()
+    monkeypatch.setattr(launcher, "command", lambda args: pytest.fail("the subprocess would start"))
+    launcher.interrupt()
+    log = tmp_path / "job.log"
+    assert launcher.launch(["diff", "a", "b"], {}, log, tmp_path) == 130
+    assert log.read_text().strip() == STOPPED_ERROR
