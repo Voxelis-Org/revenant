@@ -90,6 +90,7 @@ HANDOFF_PROMPT = """Write a shift handoff note for the place "{place}" from Reve
 3. Write the note in plain words for the person taking over:
    - Removed: what is gone (name the objects you can see under the red regions, largest first).
    - Added: what is new (green).
+   - Changed appearance: same shape, new colour (amber), if the summary lists any.
    - Not checked: areas the newer video did not cover (grey). Never call these removed.
    - Confidence: say which findings are uncertain (small regions, a region you cannot match to
      an object, a low unchanged share or a weak alignment) and suggest a re-film if needed.
@@ -162,9 +163,10 @@ TOOLS = (
     Tool(
         "what_changed",
         "What changed",
-        "What changed between two commits of a place: removed (red), added (green) and unfilmed "
-        "(grey) regions, the alignment quality, and optionally the check sheets as images so you "
-        "can see and name the objects. Give older and newer, or just place for its newest diff.",
+        "What changed between two commits of a place: removed (red), added (green), changed "
+        "appearance (amber) and unfilmed (grey) regions, the alignment quality, and optionally the "
+        "check sheets as images so you can see and name the objects. Give older and newer, or just "
+        "place for its newest diff.",
         {
             "older": {**_NAME, "description": "the older commit"},
             "newer": {**_NAME, "description": "the newer commit"},

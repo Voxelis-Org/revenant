@@ -52,6 +52,28 @@ class TrainPlan:
     prior_mode: str = "none"
     prior_weight: float = 0.08
     prior_seed_cap: int = 4096
+    exposure_lr: float = 0.0
+    erank_lambda: float = 0.0
+    erank_start: int = 0
+    holdout_every: int = 0
+    normal_lambda: float = 0.0
+    normal_start: int = 3000
+    normal_every: int = 4
+    depth_normal_lambda: float = 0.0
+    depth_normal_start: int = 0
+    fused_ssim: bool = False
+
+
+def normal_weight_at(step: int, plan: TrainPlan) -> float:
+    """The rendered-normal loss weight at `step`: normal_lambda from normal_start on, every
+    normal_every steps (the steps that pay for a second render pass), else 0. Pure."""
+    on = plan.normal_lambda > 0 and step >= plan.normal_start and (step - plan.normal_start) % plan.normal_every == 0
+    return plan.normal_lambda if on else 0.0
+
+
+def depth_normal_weight_at(step: int, plan: TrainPlan) -> float:
+    """The depth-normal loss weight at `step`: depth_normal_lambda from depth_normal_start on. Pure."""
+    return plan.depth_normal_lambda if plan.depth_normal_lambda > 0 and step >= plan.depth_normal_start else 0.0
 
 
 def densification_end(steps: int, max_end: int = 15_000, share: float = 0.9) -> int:
@@ -186,6 +208,41 @@ def finalize_gaussians(raw: Mapping[str, np.ndarray], sh_degree: int) -> tuple[G
     return g, n - kept
 
 
+def holdout_views(count: int, every: int) -> list[int]:
+    """Indices of the held-out images: every n-th, starting at n - 1; none when every <= 1
+    (omnisplat gsplat_trainer.holdout_views)."""
+    return list(range(every - 1, count, every)) if every > 1 else []
+
+
+def psnr(a: np.ndarray, b: np.ndarray) -> float:
+    mse = float(np.mean((np.asarray(a, np.float64) - np.asarray(b, np.float64)) ** 2))
+    return float("inf") if mse <= 0 else -10.0 * math.log10(mse)
+
+
+def color_fit(render: np.ndarray, target: np.ndarray) -> np.ndarray:
+    """The render through the least-squares 3x4 colour transform onto the target ([H, W, 3] in
+    0..1), so a held-out score compares geometry and detail, not exposure (omnisplat)."""
+    x = np.concatenate([render.reshape(-1, 3), np.ones((render.size // 3, 1))], axis=1)
+    coef, *_ = np.linalg.lstsq(x, target.reshape(-1, 3), rcond=None)
+    return np.clip(x @ coef, 0.0, 1.0).reshape(render.shape)
+
+
+def bake_color_transform(sh0: np.ndarray, shn: np.ndarray, transform: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Apply a 3x4 colour transform (rgb' = M rgb + b) to the splat's own colours, exact before
+    clamping: c_k -> M c_k for k > 0, and c_0 -> M c_0 + (M 0.5 + b - 0.5) / SH_C0. sh0 (N, 1, 3),
+    shn (N, K, 3), transform (3, 4). From omnisplat gsplat_trainer.bake_color_transform."""
+    m, b = np.asarray(transform[:, :3], np.float64), np.asarray(transform[:, 3], np.float64)
+    offset = (m @ np.full(3, 0.5) + b - 0.5) / SH_C0
+    return (sh0 @ m.T + offset).astype(sh0.dtype), (shn @ m.T).astype(shn.dtype)
+
+
+def effective_rank(log_scales: np.ndarray) -> np.ndarray:
+    """exp(entropy of the normalised squared scales): 1 = a needle, 2 = a disc, 3 = a ball."""
+    s2 = np.exp(2.0 * np.asarray(log_scales, dtype=np.float64))
+    q = s2 / np.maximum(s2.sum(axis=1, keepdims=True), 1e-300)
+    return np.exp(-(q * np.log(np.maximum(q, 1e-300))).sum(axis=1))
+
+
 def mcmc_noise_lr(means_lr: float, extent: float) -> float:
     """The lr handed to MCMCStrategy, whose position noise is covariance x lr x noise_lr.
     gsplat's own trainer normalises scenes to about 1 unit; COLMAP units keep covariances
@@ -230,6 +287,12 @@ def make_plan(settings: Mapping, scene: TrainingScene) -> TrainPlan:
         # would be 0 and the size thresholds meaningless.
         raise ValueError(f"the scene extent is {extent}: the cameras do not move apart, so nothing can be trained")
     densify_end = densification_end(t.steps, t.densify_end_max, t.densify_end_share)
+    if t.exposure_lr < 0 or t.erank_lambda < 0 or t.holdout_every < 0 or t.holdout_every == 1:
+        raise ValueError("exposure_lr and erank_lambda must be >= 0 and holdout_every 0 or at least 2")
+    if t.normal_lambda < 0 or t.depth_normal_lambda < 0 or t.normal_every < 1 or t.normal_start_step < 0:
+        raise ValueError(
+            "normal_lambda and depth_normal_lambda must be >= 0, normal_every >= 1, normal_start_step >= 0"
+        )
     if t.strategy not in ("mcmc", "default"):
         raise ValueError(f"the training strategy must be 'mcmc' or 'default', got {t.strategy!r}")
     mcmc = t.strategy == "mcmc"
@@ -247,6 +310,16 @@ def make_plan(settings: Mapping, scene: TrainingScene) -> TrainPlan:
         prior_mode=t.prior_mode,
         prior_weight=t.prior_weight,
         prior_seed_cap=t.prior_seed_cap,
+        exposure_lr=t.exposure_lr,
+        erank_lambda=t.erank_lambda,
+        erank_start=(7 * t.steps) // 30,
+        holdout_every=t.holdout_every,
+        normal_lambda=t.normal_lambda,
+        normal_start=t.normal_start_step,
+        normal_every=t.normal_every,
+        depth_normal_lambda=t.depth_normal_lambda,
+        depth_normal_start=(7 * t.steps) // 30,
+        fused_ssim=t.fused_ssim,
         steps=t.steps,
         time_budget_s=float(t.time_budget_s),
         sh_degree=t.sh_degree,
@@ -394,16 +467,122 @@ def _mean_neighbour_distance(points, k: int = 3, fallback: float = 0.01):
     return out.clamp_min(1e-7)  # duplicate points would give log(0)
 
 
+def _erank_loss(log_scales):
+    """mean max(-log(erank - 1 + eps), 0): large for needles, zero once a splat is at least a
+    disc (the erank paper's term, as in omnisplat and Voxelis)."""
+    import torch
+
+    s2 = torch.exp(2.0 * log_scales)
+    q = s2 / s2.sum(dim=-1, keepdim=True).clamp_min(1e-30)
+    erank = torch.exp(-(q * torch.log(q.clamp_min(1e-30))).sum(dim=-1))
+    return torch.clamp(-torch.log(erank - 1.0 + 1e-5), min=0.0).mean()
+
+
+def _at_prior_size(depth, alpha, size):
+    """(depth, coverage) of a (1, 1, H, W) depth and alpha render, area-averaged to the prior
+    map's (h, w): depth weighted by coverage, so half-covered pixels do not pull it to 0."""
+    import torch.nn.functional as F
+
+    weight = F.interpolate(alpha, size=size, mode="area")[0, 0]
+    predicted = F.interpolate(depth * alpha, size=size, mode="area")[0, 0] / weight.clamp_min(1e-6)
+    return predicted, weight
+
+
 def _depth_loss(depth, alpha, prior):
     """Robust log-depth loss on calibrated prior pixels with an opaque-enough render."""
     import torch.nn.functional as F
 
-    size = prior.shape
-    weight = F.interpolate(alpha, size=size, mode="area")[0, 0]
-    predicted = F.interpolate(depth * alpha, size=size, mode="area")[0, 0] / weight.clamp_min(1e-6)
+    predicted, weight = _at_prior_size(depth, alpha, prior.shape)
     valid = (weight.detach() >= 0.3) & (prior > 0)
     error = F.smooth_l1_loss(predicted.clamp_min(1e-6).log(), prior.clamp_min(1e-6).log(), beta=0.1, reduction="none")
     return (error * valid).sum() / valid.sum().clamp_min(1)
+
+
+def _gaussian_normals(quats, log_scales, means, w2c):
+    """(N, 3) camera-space unit normal of each Gaussian: its shortest axis, turned to face the
+    camera (DN-Splatter; omnisplat gsplat_trainer.gaussian_normals). quats are (w, x, y, z)."""
+    import torch
+    import torch.nn.functional as F
+
+    w, x, y, z = F.normalize(quats, dim=-1).unbind(-1)
+    rotation = torch.stack(
+        [
+            1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y),
+            2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x),
+            2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y),
+        ],
+        dim=-1,
+    ).reshape(-1, 3, 3)  # fmt: skip
+    shortest = log_scales.argmin(dim=-1)
+    world = rotation[torch.arange(len(rotation), device=rotation.device), :, shortest]
+    r, t = w2c[:3, :3], w2c[:3, 3]
+    normals = world @ r.T
+    toward_camera = ((means @ r.T + t) * normals).sum(dim=-1, keepdim=True) < 0
+    return torch.where(toward_camera, normals, -normals)
+
+
+def _depth_to_normals(depth, k):
+    """(H, W, 3) camera-space unit normals of an (H, W) z-depth map from central differences of
+    the back-projected pixel centres, turned to face the camera, and (H, W) validity (depth here
+    and at the four neighbours). omnisplat gsplat_trainer.depth_to_normals."""
+    import torch
+    import torch.nn.functional as F
+
+    height, width = depth.shape
+    v, u = torch.meshgrid(
+        torch.arange(height, device=depth.device, dtype=depth.dtype) + 0.5,
+        torch.arange(width, device=depth.device, dtype=depth.dtype) + 0.5,
+        indexing="ij",
+    )
+    points = torch.stack([(u - k[0, 2]) / k[0, 0] * depth, (v - k[1, 2]) / k[1, 1] * depth, depth], dim=-1)
+    du, dv = torch.zeros_like(points), torch.zeros_like(points)
+    du[:, 1:-1] = points[:, 2:] - points[:, :-2]
+    dv[1:-1, :] = points[2:, :] - points[:-2, :]
+    normals = F.normalize(torch.cross(du, dv, dim=-1), dim=-1)
+    normals = torch.where((normals * points).sum(-1, keepdim=True) > 0, -normals, normals)
+    ok = depth > 0
+    valid = torch.zeros_like(ok)
+    valid[1:-1, 1:-1] = ok[1:-1, 1:-1] & ok[1:-1, 2:] & ok[1:-1, :-2] & ok[2:, 1:-1] & ok[:-2, 1:-1]
+    return normals, valid
+
+
+def _cosine_loss(normals, prior_normal, valid):
+    """Mean (1 - cos) between unit (h, w, 3) maps over `valid` pixels (0 when none)."""
+    cosine = (normals * prior_normal).sum(dim=-1)
+    return ((1.0 - cosine) * valid).sum() / valid.sum().clamp_min(1)
+
+
+def _depth_normal_loss(depth, alpha, prior_depth, prior_normal, k_prior):
+    """The rendered depth's normals against the prior's (camera-facing unit) normals, at the prior
+    map's size; `k_prior` is that map's PINHOLE matrix (Voxelis depth_normal_weight)."""
+    predicted, weight = _at_prior_size(depth, alpha, prior_depth.shape)
+    normals, ok = _depth_to_normals(predicted, k_prior)
+    has_normal = prior_normal.norm(dim=-1) > 0.5
+    return _cosine_loss(normals, prior_normal, ok & (weight.detach() >= 0.3) & (prior_depth > 0) & has_normal)
+
+
+def _normal_loss(rendered, alpha, prior_normal):
+    """(1, 3, H, W) rendered Gaussian normals (accumulated, so not unit) against the prior's
+    normals at its size, where the render covers at least half the pixel (DN-Splatter)."""
+    import torch.nn.functional as F
+
+    size = prior_normal.shape[:2]
+    weight = F.interpolate(alpha, size=size, mode="area")[0, 0]
+    normals = F.normalize(F.interpolate(rendered, size=size, mode="area")[0].permute(1, 2, 0), dim=-1)
+    return _cosine_loss(normals, prior_normal, (weight.detach() >= 0.5) & (prior_normal.norm(dim=-1) > 0.5))
+
+
+def _ssim_function(use_fused: bool, log: Callable[[str], None]):
+    """(ssim(x, y) of two (1, 3, H, W) images, its name for the report). fused-ssim when asked
+    for and installed (valid padding, like _ssim); else the conv2d SSIM, and the log says why."""
+    if use_fused:
+        try:
+            from fused_ssim import fused_ssim
+        except ImportError as exc:
+            log(f"ssim: fused-ssim is not installed ({exc}); using the conv2d SSIM")
+            return _ssim, "conv2d (fused-ssim not installed)"
+        return (lambda x, y: fused_ssim(x.contiguous(), y.contiguous(), padding="valid")), "fused-ssim"
+    return _ssim, "conv2d"
 
 
 def train_scene(
@@ -422,7 +601,7 @@ def train_scene(
     from gsplat.strategy.ops import reset_opa
     from PIL import Image
 
-    from pipeline.priors import prior_seeds, read_priors
+    from pipeline.priors import camera_facing_normals, prior_seeds, read_priors, resized_intrinsics
     from pipeline.scene import read_scene
     from pipeline.splat_ply import write_splat
 
@@ -442,10 +621,20 @@ def train_scene(
     used = geometry["used"]
     priors = {}
     if used in ("depth", "walls"):
-        priors = read_priors(scene_dir.parent / "geometry" / f"{used}.npz", len(scene.names), with_normals=False)
+        wants_normals = plan.normal_lambda > 0 or plan.depth_normal_lambda > 0
+        path = scene_dir.parent / "geometry" / f"{used}.npz"
+        priors = read_priors(path, len(scene.names), with_normals=wants_normals)
         if not priors:
             raise ValueError("the prior stage returned no usable frames for training")
     targets = {i: torch.from_numpy(p.depth).to(device, dtype=torch.float32) for i, p in priors.items()}
+    prior_normals, prior_ks = {}, {}  # camera-facing unit normals and the PINHOLE matrix of each prior map
+    for i, p in priors.items():
+        if p.normal is None:
+            continue
+        k_prior = resized_intrinsics(np.asarray(scene.K[i], dtype=np.float64), tuple(scene.sizes[i]), p.depth.shape)
+        prior_normals[i] = torch.from_numpy(camera_facing_normals(p.normal, k_prior)).to(device)
+        prior_ks[i] = torch.from_numpy(k_prior.astype(np.float32)).to(device)
+    ssim_of, ssim_name = _ssim_function(plan.fused_ssim, log)
     images = []
     for path, (w, h) in zip(scene.image_paths, scene.sizes.tolist(), strict=True):
         with Image.open(path) as im:
@@ -490,6 +679,11 @@ def train_scene(
         name: torch.optim.Adam([{"params": params[name], "lr": lr, "name": name}], eps=1e-15, betas=(0.9, 0.999))
         for name, lr in lr0.items()
     }
+    # Per-image exposure: render' = A[:, :3] @ rgb + A[:, 3], identity at the start (omnisplat).
+    exposure = torch.nn.Parameter(torch.eye(3, 4, device=device).repeat(len(images), 1, 1))
+    exposure_optimizer = torch.optim.Adam([exposure], lr=plan.exposure_lr) if plan.exposure_lr > 0 else None
+    held_out = set(holdout_views(len(images), plan.holdout_every))
+    training = [i for i in range(len(images)) if i not in held_out]
     if mcmc:
         from gsplat.strategy import MCMCStrategy
 
@@ -525,12 +719,13 @@ def train_scene(
     loss_log: list[list[float]] = []
     order: list[int] = []
     supervised_steps = 0
+    normal_steps = {"normal": 0, "depth_normal": 0}
     prior_end = max(1, int(0.85 * plan.steps))
 
     def step_fn(s: int) -> None:
         nonlocal supervised_steps
         if not order:
-            order.extend(rng.permutation(len(images)).tolist())
+            order.extend(np.asarray(training)[rng.permutation(len(training))].tolist())
         i = order.pop()
         prior = targets.get(i) if s < prior_end and plan.prior_weight > 0 else None
         pixels = images[i].float().unsqueeze(0) / 255.0  # (1, H, W, 3)
@@ -557,18 +752,48 @@ def train_scene(
             strategy.step_pre_backward(params, optimizers, state, s, info)
         if prior is not None:
             renders, depth = renders[..., :3], renders[..., 3:]
+        if exposure_optimizer is not None:
+            renders = renders @ exposure[i, :, :3].T + exposure[i, :, 3]
         l1 = F.l1_loss(renders, pixels)
-        ssim = _ssim(renders.permute(0, 3, 1, 2), pixels.permute(0, 3, 1, 2))
+        ssim = ssim_of(renders.permute(0, 3, 1, 2), pixels.permute(0, 3, 1, 2))
         loss = plan.l1_weight * l1 + plan.ssim_weight * (1.0 - ssim)
         if prior is not None:
             weight = plan.prior_weight * (1 - s / prior_end)
             loss = loss + weight * _depth_loss(depth.permute(0, 3, 1, 2), alphas.permute(0, 3, 1, 2), prior)
             supervised_steps += 1
+            normal = prior_normals.get(i)
+            if normal is not None and (dn_weight := depth_normal_weight_at(s, plan)) > 0:
+                term = _depth_normal_loss(
+                    depth.permute(0, 3, 1, 2), alphas.permute(0, 3, 1, 2), prior, normal, prior_ks[i]
+                )
+                loss = loss + dn_weight * term
+                normal_steps["depth_normal"] += 1
+            if normal is not None and (n_weight := normal_weight_at(s, plan)) > 0:
+                splat_normals = _gaussian_normals(params["quats"], params["scales"], params["means"], viewmats[i])
+                rendered_normals, normal_alphas, _ = rasterization(  # a second pass, colours = normals
+                    means=params["means"],
+                    quats=params["quats"],
+                    scales=torch.exp(params["scales"]),
+                    opacities=torch.sigmoid(params["opacities"]),
+                    colors=splat_normals,
+                    viewmats=viewmats[i : i + 1],
+                    Ks=ks[i : i + 1],
+                    width=int(w),
+                    height=int(h),
+                    sh_degree=None,
+                    near_plane=plan.near_plane,
+                    packed=False,
+                )
+                term = _normal_loss(rendered_normals.permute(0, 3, 1, 2), normal_alphas.permute(0, 3, 1, 2), normal)
+                loss = loss + n_weight * term
+                normal_steps["normal"] += 1
         if mcmc:  # gsplat's mcmc preset regularisers: fewer, smaller, more decided splats
             loss = loss + plan.opacity_reg * torch.sigmoid(params["opacities"]).mean()
             loss = loss + plan.scale_reg * torch.exp(params["scales"]).mean()
+        if plan.erank_lambda > 0 and s >= plan.erank_start:
+            loss = loss + plan.erank_lambda * _erank_loss(params["scales"])
         loss.backward()
-        for opt in optimizers.values():
+        for opt in (*optimizers.values(), *((exposure_optimizer,) if exposure_optimizer is not None else ())):
             opt.step()
             opt.zero_grad(set_to_none=True)
         if mcmc:
@@ -590,10 +815,20 @@ def train_scene(
     torch.cuda.synchronize()
     log(f"train: stopped after {reached} steps ({reason})")
 
+    average = exposure.detach()[training].mean(dim=0) if exposure_optimizer is not None else None
+    holdout = _score_holdout(params, images, viewmats, ks, sorted(held_out), plan, average) if held_out else None
+    if holdout:
+        log(
+            f"holdout: PSNR {holdout['psnr']:.2f} dB ({holdout['psnr_color_fit']:.2f} after colour fit), "
+            f"SSIM {holdout['ssim']:.4f} over {holdout['views']} views"
+        )
+
     write_start = time.monotonic()
     raw = {
         name: params[name].detach().cpu().numpy() for name in ("means", "scales", "quats", "opacities", "sh0", "shN")
     }
+    if average is not None:  # saved in the colours of an average training frame (omnisplat)
+        raw["sh0"], raw["shN"] = bake_color_transform(raw["sh0"], raw["shN"], average.cpu().numpy())
     g, dropped = finalize_gaussians(raw, plan.sh_degree)
     del raw
     write_splat(Path(out_ply), g)
@@ -622,6 +857,17 @@ def train_scene(
             "seeds": len(points),
             "supervised_steps": supervised_steps,
         },
+        "exposure_lr": plan.exposure_lr,
+        "erank_lambda": plan.erank_lambda,
+        "normals": {
+            "normal_lambda": plan.normal_lambda,
+            "depth_normal_lambda": plan.depth_normal_lambda,
+            "prior_frames_with_normals": len(prior_normals),
+            "normal_steps": normal_steps["normal"],
+            "depth_normal_steps": normal_steps["depth_normal"],
+        },
+        "ssim": ssim_name,
+        "holdout": holdout,
         "initial_gaussians": n0,
         "images": len(images),
         "sh_degree": plan.sh_degree,
@@ -630,4 +876,46 @@ def train_scene(
         "load_seconds": load_seconds,
         "write_seconds": written - write_start,
         "seconds": written - t0,  # from the start of the first step until the PLY is written
+    }
+
+
+def _score_holdout(params, images, viewmats, ks, held_out: list[int], plan: TrainPlan, average) -> dict:
+    """Render each held-out image (through the average training exposure, as the saved splat
+    looks) and score it: mean PSNR raw and after a least-squares colour fit, and mean SSIM."""
+    import torch
+    from gsplat import rasterization
+
+    raw, fitted, ssims = [], [], []
+    with torch.no_grad():
+        for i in held_out:
+            h, w = images[i].shape[:2]
+            render, _, _ = rasterization(
+                means=params["means"],
+                quats=params["quats"],
+                scales=torch.exp(params["scales"]),
+                opacities=torch.sigmoid(params["opacities"]),
+                colors=torch.cat([params["sh0"], params["shN"]], 1),
+                viewmats=viewmats[i : i + 1],
+                Ks=ks[i : i + 1],
+                width=int(w),
+                height=int(h),
+                sh_degree=plan.sh_degree,
+                near_plane=plan.near_plane,
+                packed=False,
+            )
+            rgb = render[0, ..., :3]
+            if average is not None:
+                rgb = rgb @ average[:, :3].T + average[:, 3]
+            rgb = rgb.clamp(0, 1)
+            target = images[i].float() / 255.0
+            ssims.append(float(_ssim(rgb.permute(2, 0, 1)[None], target.permute(2, 0, 1)[None])))
+            a, b = rgb.cpu().numpy(), target.cpu().numpy()
+            raw.append(psnr(a, b))
+            fitted.append(psnr(color_fit(a, b), b))
+    return {
+        "views": len(held_out),
+        "every": plan.holdout_every,
+        "psnr": round(float(np.mean(raw)), 3),
+        "psnr_color_fit": round(float(np.mean(fitted)), 3),
+        "ssim": round(float(np.mean(ssims)), 4),
     }

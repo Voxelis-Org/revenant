@@ -175,3 +175,20 @@ def test_no_copied_pipeline_functions() -> None:
             if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
         }
         assert not defined & FORBIDDEN_DEFS, f"{path} defines {sorted(defined & FORBIDDEN_DEFS)}"
+
+
+def test_splat_transform_pinned_by_its_lockfile() -> None:
+    """T19: Node by version and sha256; splat-transform and every dependency by package-lock.json."""
+    import json
+
+    from pipeline.splat_view import SPLAT_TRANSFORM_VERSION
+
+    assert re.fullmatch(r"\d+\.\d+\.\d+", _pin("NODE_VERSION")) and HEX64.match(_pin("NODE_SHA256"))
+    assert _pin("SPLAT_TRANSFORM_VERSION") == SPLAT_TRANSFORM_VERSION
+    folder = REPO / _pin("SPLAT_TRANSFORM_DIR")
+    package = json.loads((folder / "package.json").read_text())
+    assert package["dependencies"] == {"@playcanvas/splat-transform": SPLAT_TRANSFORM_VERSION}
+    lock = json.loads((folder / "package-lock.json").read_text())
+    installed = {k: v for k, v in lock["packages"].items() if k}
+    assert installed["node_modules/@playcanvas/splat-transform"]["version"] == SPLAT_TRANSFORM_VERSION
+    assert all(v.get("integrity", "").startswith("sha512-") and v.get("resolved") for v in installed.values())
