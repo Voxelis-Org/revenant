@@ -26,7 +26,7 @@ from pipeline.paths import RunPaths
 from pipeline.reports import StepReport, finish_step_report, write_step_report
 from pipeline.scene import PINHOLE_ID, scene_from_model, upward_coverage_degrees
 from pipeline.settings import CameraSettings, settings_dict
-from pipeline.solve_check import SolveCheckError, SolveCheckResult, apply_solve_check
+from pipeline.solve_check import SolveCheckError, SolveCheckResult, apply_solve_check, solve_check
 from pipeline.tools import ColmapTool, CommandResult
 
 ADVICE_FILM = "film slowly with overlap between views, good light and textured surfaces in view"
@@ -35,6 +35,11 @@ ADVICE_SHORTER = "film a shorter clip"
 ADVICE_UPWARD = (
     "The solved frames have limited upward coverage. If upper walls or the ceiling matter, "
     "include a slow pass with the phone angled up and overlap with the rest of the capture."
+)
+
+ADVICE_FEW_FRAMES = (
+    "Only {kept} frames were solved; splats from fewer than {floor} frames come out blurry. For a "
+    "sharp result, film a slow 30-60 s pass that circles back over the same area."
 )
 
 MapperName = Literal["global_mapper", "mapper"]
@@ -226,6 +231,43 @@ def run_fallback_mapper(
     return _chosen(paths.sparse_mapper, chosen, counts, "mapper", fallback, report)
 
 
+def _kept_count(model_dir: Path, s: CameraSettings) -> int:
+    """Images the Solve_Check would keep from `model_dir`, without writing or deleting anything."""
+    _, result = solve_check(read_model(model_dir), s.tie_points)
+    return len(result.kept)
+
+
+def retry_partial_solve(
+    paths: RunPaths, colmap: ColmapTool, s: CameraSettings, report: StepReport, mapped: MapperResult, selected: int
+) -> MapperResult:
+    """global_mapper can pass the Solve_Check yet split a short clip (kitchen-before, 2026-12-01:
+    groups of 31 and 17 of 48, 17 dropped). When it would keep under `retry_kept_share` of the
+    selected frames, run the incremental mapper once and keep whichever solve keeps more images.
+    Nothing is written to `colmap/solved/` here; the caller applies the Solve_Check to the winner.
+    Records `retry` in the counts (the frames each mapper would keep and the one used)."""
+    if mapped.mapper_used != "global_mapper" or s.retry_kept_share <= 0:
+        return mapped
+    try:
+        first = _kept_count(mapped.model_dir, s)
+    except ColmapFormatError:
+        return mapped  # the Solve_Check below reports the unreadable model
+    if first >= s.retry_kept_share * selected:
+        return mapped
+    before = dict(report.counts)
+    reason = {"global_mapper_kept": first, "selected": selected}
+    try:
+        other = run_fallback_mapper(paths, colmap, s, report, {"failed_check": "partial_solve", "kept": first})
+        second = _kept_count(other.model_dir, s)
+    except (StageError, ColmapFormatError):
+        report.counts = {**before, "retry": {**reason, "mapper_kept": None, "used": "global_mapper"}}
+        return mapped
+    if second > first:
+        report.counts["retry"] = {**reason, "mapper_kept": second, "used": "mapper"}
+        return other
+    report.counts = {**before, "retry": {**reason, "mapper_kept": second, "used": "global_mapper"}}
+    return mapped
+
+
 def _chosen(
     folder: Path,
     chosen: int,
@@ -384,14 +426,15 @@ def solve_cameras(
         for folder in (paths.colmap, paths.scene):
             reset_dir(paths.root, folder)
         mapped = run_colmap(paths, colmap, s, report)
+        mapped = retry_partial_solve(paths, colmap, s, report, mapped, len(selection.names))
         placed = read_counts(mapped.model_dir).images
         report.counts["placed"] = placed
         try:
             solved, result = apply_solve_check(paths, mapped.model_dir, len(selection.names), s)
         except SolveCheckError as exc:
             report.counts["solve_check"] = exc.result.counts()
-            if mapped.mapper_used != "global_mapper":
-                raise
+            if mapped.mapper_used != "global_mapper" or "retry" in report.counts:
+                raise  # the incremental mapper already ran (or was the first choice)
             # global_mapper can split a clip into many small Groups (test2-b on Modal: 32 of 150
             # kept, measured 2026-11-20) where the incremental mapper keeps one; try it once.
             # If the fallback also fails, the first solve check's error and fields stand.
@@ -418,8 +461,13 @@ def solve_cameras(
             raise _undistortion_failed(f"the scene model could not be read: {exc}") from exc
         coverage = upward_coverage_degrees(scene, s.min_up_agreement)
         report.counts["upward_coverage_degrees"] = coverage
+        warnings = []
+        if len(scene.names) < s.min_good_frames:  # short SceneDiff clips: 21-31 solved (2026-12-01)
+            warnings.append(ADVICE_FEW_FRAMES.format(kept=len(scene.names), floor=s.min_good_frames))
         if coverage is not None and coverage < s.min_upward_degrees:
-            report.counts["capture_warning"] = ADVICE_UPWARD
+            warnings.append(ADVICE_UPWARD)
+        if warnings:
+            report.counts["capture_warning"] = " ".join(warnings)
         point_count = len(model.points3d.ids)
         report.counts["scene_images"] = len(scene.names)
         report.counts["scene_points3d"] = point_count

@@ -21,12 +21,11 @@ from api.app import make_app
 WEB = Path(__file__).resolve().parents[1] / "web"
 JSDELIVR = re.compile(r"https://cdn\.jsdelivr\.net/npm/(?P<package>(?:@[^/@]+/)?[^/@]+)@(?P<version>[^/]+)/")
 EXACT_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+# Spark 2.4.0 (2026-10-20) needs three >= 0.180.0; it reads the PLYs and their SOG viewing copies (T19).
 IMPORT_MAP = {
-    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
-    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
-    "@mkkellogg/gaussian-splats-3d": (
-        "https://cdn.jsdelivr.net/npm/@mkkellogg/gaussian-splats-3d@0.4.7/build/gaussian-splats-3d.module.js"
-    ),
+    "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/",
+    "@sparkjsdev/spark": "https://cdn.jsdelivr.net/npm/@sparkjsdev/spark@2.4.0/dist/spark.module.min.js",
 }
 
 
@@ -230,3 +229,12 @@ def test_web_doc_is_short() -> None:
     doc = Path(__file__).resolve().parents[1] / "docs" / "web.md"
     lines = doc.read_text(encoding="utf-8").splitlines()
     assert 0 < len(lines) < 40
+
+
+def test_viewer_prefers_the_sog_copy_with_the_ply_as_fallback() -> None:
+    """T19: the viewer draws splat/clean.sog and the diff's .sog copies when the API offers them
+    (has_view, view_files), and the PLY when it does not, or when the copy fails to load."""
+    source = (WEB / "viewer.js").read_text()
+    assert 'import("@sparkjsdev/spark")' in source and "gaussian-splats-3d" not in source
+    assert '"splat/clean.sog"' in source and "has_view" in source and "view_files" in source
+    assert "first.copy" in source  # the PLY after a failed copy

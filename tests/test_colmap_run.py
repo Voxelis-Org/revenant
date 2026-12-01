@@ -163,7 +163,7 @@ def test_exact_command_lines_on_success(tmp_path: Path) -> None:
             ("ImageReader.camera_model", "OPENCV"),
             ("FeatureExtraction.use_gpu", "0"),
         ],
-        [("database_path", db), ("SequentialMatching.overlap", "15"), ("FeatureMatching.use_gpu", "0")],
+        [("database_path", db), ("SequentialMatching.overlap", "25"), ("FeatureMatching.use_gpu", "0")],
         [("database_path", db)],
         [("database_path", db), ("image_path", f"{root}/frames"), ("output_path", f"{root}/colmap/sparse")],
         [
@@ -388,5 +388,61 @@ def test_a_failed_solve_check_after_global_mapper_tries_the_mapper(tmp_path: Pat
     assert colmap.commands == FULL[:4] + ["mapper", "image_undistorter"]
     assert summary.mapper_used == "mapper" and summary.kept == N_FRAMES
     data = json.loads(paths.step_report("cameras").read_text())
-    assert data["counts"]["fallback"] == {"failed_check": "solve_check", "kept": 10}
+    # 10 of 20 is under retry_kept_share, so the retry runs the mapper before the Solve_Check.
+    assert data["counts"]["fallback"] == {"failed_check": "partial_solve", "kept": 10}
+    assert data["counts"]["retry"] == {
+        "global_mapper_kept": 10,
+        "selected": N_FRAMES,
+        "mapper_kept": N_FRAMES,
+        "used": "mapper",
+    }
     assert data["status"] == "success"
+
+
+def _first(n: int) -> Callable[[dict[str, str]], list[ColmapModel]]:
+    def models(options: dict[str, str]) -> list[ColmapModel]:
+        return [synthetic_model(sorted(p.name for p in Path(options["image_path"]).iterdir())[:n], W, H)]
+
+    return models
+
+
+def test_a_partial_global_solve_that_passes_still_tries_the_mapper(tmp_path: Path) -> None:
+    # 28 of 40 passes the Solve_Check (>= 50 %) but is under 80 %: the mapper keeps all 40.
+    paths, selection = _setup(tmp_path, 40)
+    colmap = FakeColmap(models={"global_mapper": _first(28), "mapper": _mapper_models})
+    summary = _solve(paths, selection, colmap)
+    assert colmap.commands == FULL[:4] + ["mapper", "image_undistorter"]
+    assert summary.mapper_used == "mapper" and summary.kept == 40
+    assert len(list(paths.frames.iterdir())) == 40  # nothing was dropped by the first solve
+    retry = json.loads(paths.step_report("cameras").read_text())["counts"]["retry"]
+    assert retry == {"global_mapper_kept": 28, "selected": 40, "mapper_kept": 40, "used": "mapper"}
+
+
+@pytest.mark.parametrize("mapper", [24, None])
+def test_the_global_solve_stays_when_the_mapper_is_not_better(tmp_path: Path, mapper: int | None) -> None:
+    paths, selection = _setup(tmp_path, 40)
+    if mapper is None:  # the mapper fails outright
+        colmap = FakeColmap(script={"mapper": 1}, models={"global_mapper": _first(28)})
+    else:
+        colmap = FakeColmap(models={"global_mapper": _first(28), "mapper": _first(mapper)})
+    summary = _solve(paths, selection, colmap)
+    assert summary.mapper_used == "global_mapper" and summary.kept == 28
+    counts = json.loads(paths.step_report("cameras").read_text())["counts"]
+    assert counts["retry"] == {"global_mapper_kept": 28, "selected": 40, "mapper_kept": mapper, "used": "global_mapper"}
+    assert counts["mapper_used"] == "global_mapper" and counts["fallback"] is None
+
+
+def test_a_failed_check_after_a_worse_retry_does_not_run_the_mapper_again(tmp_path: Path) -> None:
+    paths, selection = _setup(tmp_path, 40)
+    colmap = FakeColmap(models={"global_mapper": _first(15), "mapper": _first(10)})
+    with pytest.raises(StageError):
+        _solve(paths, selection, colmap)
+    assert colmap.commands.count("mapper") == 1
+
+
+def test_a_full_global_solve_does_not_run_the_mapper(tmp_path: Path) -> None:
+    paths, selection = _setup(tmp_path, 40)
+    colmap = FakeColmap(models={"global_mapper": _first(34)})  # 85 %: no retry
+    summary = _solve(paths, selection, colmap)
+    assert colmap.commands == FULL and summary.kept == 34
+    assert "retry" not in json.loads(paths.step_report("cameras").read_text())["counts"]

@@ -226,6 +226,8 @@ def diff_wanted(query: Mapping[str, list[str]]) -> bool:
 def content_type(name: str) -> str:
     if name.lower().endswith(".ply"):
         return "application/octet-stream"
+    if name.lower().endswith(".sog"):  # a ZIP of meta.json and WebP images (pipeline/splat_view.py)
+        return "application/zip"
     ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
     if ctype.startswith("text/") or ctype in ("application/javascript", "text/javascript"):
         ctype += "; charset=utf-8"
