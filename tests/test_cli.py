@@ -168,6 +168,18 @@ def test_diff_reports_its_current_views_even_if_rendering_fails(
     assert ("check sheets unavailable" in capsys.readouterr().err) == (outcome == "render_error")
 
 
+def test_repeat_before_refuses_an_alias_of_an_input_capture(
+    _isolated: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name, digest in (("a", "0" * 64), ("b", "1" * 64), ("alias", "0" * 64)):
+        folder = _isolated / name
+        folder.mkdir(parents=True)
+        (folder / "report.json").write_text(json.dumps({"status": "completed", "run_id": name, "video_sha256": digest}))
+    assert cli.main(["diff", "a", "b", "--repeat-before", "alias"]) == 2
+    assert "independently filmed" in capsys.readouterr().err
+    assert not (_isolated / "_diffs").exists()
+
+
 # --- Unit tests (task 20.3) -------------------------------------------------------------------
 
 

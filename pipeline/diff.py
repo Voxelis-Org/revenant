@@ -286,6 +286,30 @@ def floaters(own: Evidence, own_clean: Evidence, s: DiffSettings) -> np.ndarray:
     return ~is_real(own, s) & g
 
 
+def repeat_conflicts(
+    removed: np.ndarray,
+    added: np.ndarray,
+    repeat: GaussianArrays,
+    scene: TrainingScene,
+    make_renderer: RendererFactory,
+    s: DiffSettings,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Veto geometric changes contradicted by a repeat capture of the older state.
+
+    The repeat and its cameras must already be in the older frame. Occluded,
+    unobserved and conflicting observations leave the original verdict intact.
+    """
+    views = camera_views(scene, s.max_views, s.max_edge)
+    support = gather(repeat.positions, views, make_renderer(repeat), s.min_alpha)
+    surface = is_real(support, s) & (sigmoid(repeat.opacity) >= s.min_opacity)
+    points = np.concatenate((removed, added), axis=0)
+    evidence = gather(points, views, make_renderer(subset(repeat, surface)), s.min_alpha)
+    present = is_real(evidence, s)
+    absent, _ = gone(evidence, s.gone_margin, s.min_gone_views, s.gone_share)
+    n = len(removed)
+    return absent[:n] & ~present[:n], present[n:] & ~absent[n:]
+
+
 # --- colour evidence (T16) -----------------------------------------------------------------------
 
 _XYZ = np.array([[0.4124, 0.3576, 0.1805], [0.2126, 0.7152, 0.0722], [0.0193, 0.1192, 0.9505]])
@@ -852,6 +876,8 @@ def diff_commits(
     make_renderer: RendererFactory,
     s: DiffSettings,
     log: Callable[[str], None] = lambda line: None,
+    *,
+    repeat_before: tuple[GaussianArrays, TrainingScene] | None = None,
 ) -> DiffResult:
     """Label both commits and compose the diff splat (module docstring). Both splats and both
     scenes are in the older commit's frame already (place.py). Pure apart from the renderer."""
@@ -896,10 +922,22 @@ def diff_commits(
     lab_new = classify(own_new, other_new, a_new, s)
     loose_old = loosely_gone(own_old, other_old, s) & (lab_old != FLOATER)
     loose_new = loosely_gone(own_new, other_new, s) & (lab_new != FLOATER)
+    strict_old, strict_new = lab_old == REMOVED, lab_new == REMOVED
+    repeat_rejected = None
+    if repeat_before is not None:
+        old_rows = np.flatnonzero(strict_old | loose_old)
+        new_rows = np.flatnonzero(strict_new | loose_new)
+        repeat_rejected = {"removed": 0, "added": 0}
+        if old_rows.size or new_rows.size:
+            old_cut, new_cut = repeat_conflicts(x_old[old_rows], x_new[new_rows], *repeat_before, make_renderer, s)
+            strict_old[old_rows[old_cut]] = loose_old[old_rows[old_cut]] = False
+            strict_new[new_rows[new_cut]] = loose_new[new_rows[new_cut]] = False
+            repeat_rejected = {"removed": int(old_cut.sum()), "added": int(new_cut.sum())}
+        log(f"diff: candidates contradicted by repeat capture {repeat_rejected}")
     removed_stats: dict = {}
     added_stats: dict = {}
-    removed, removed_groups = keep_clusters(x_old, lab_old == REMOVED, loose_old, lo, hi, s, removed_stats)
-    added, added_groups = keep_clusters(x_new, lab_new == REMOVED, loose_new, lo, hi, s, added_stats)
+    removed, removed_groups = keep_clusters(x_old, strict_old, loose_old, lo, hi, s, removed_stats)
+    added, added_groups = keep_clusters(x_new, strict_new, loose_new, lo, hi, s, added_stats)
     region_evidence(removed_groups, x_old, removed, own_old, a_old, older, s)
     region_evidence(added_groups, x_new, added, own_new, a_new, newer, s)
     dropped = {"removed": 0, "added": 0}
@@ -976,6 +1014,8 @@ def diff_commits(
     }
     newer_shown = subset(newer, show_new)
     older_shown = subset(older, show_old)
+    if repeat_rejected is not None:
+        counts["repeat_rejected"] = repeat_rejected
     if same_share < s.min_same_share:
         reason = (
             f"only {same_share:.0%} of the surface both videos filmed lines up; at least {s.min_same_share:.0%} "

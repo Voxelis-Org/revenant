@@ -131,10 +131,25 @@ def _read_json(path: Path) -> dict:
 
 
 def local_diff(
-    older_root: Path, older_run: str, newer_root: Path, newer_run: str, out_dir: Path, redo_registration: bool = False
+    older_root: Path,
+    older_run: str,
+    newer_root: Path,
+    newer_run: str,
+    out_dir: Path,
+    redo_registration: bool = False,
+    *,
+    repeat_before: dict | None = None,
 ) -> dict:
     older = run_paths(older_root.parent, older_root.name)
     newer = run_paths(newer_root.parent, newer_root.name)
+    repeat = None
+    if repeat_before is not None:
+        from pipeline.paths import diff_dir
+
+        ref = diff_dir(older_root.parent, older_root.name, repeat_before["commit"]) / "_local"
+        if _read_json(ref / "placed.json").get("reg_id") != repeat_before["reg_id"]:
+            raise UsageError("The cached local repeat placement changed. Align the repeat capture again.")
+        repeat = ref / "placed"
     check_cuda()
     cache = out_dir / "_local"
     placed = cache / "placed"
@@ -190,7 +205,8 @@ def local_diff(
                     }
                     atomic_write_json(placed_file, meta)
             if meta:
-                result = compare(older_root, placed, stage)
+                options = {"repeat_before": repeat} if repeat is not None else {}
+                result = compare(older_root, placed, stage, **options)
             else:
                 reason = report["geometry"].get("warning", "")
                 result = {"ok": False, "reason": f"Could not match the older commit's geometry. {reason}", "counts": {}}

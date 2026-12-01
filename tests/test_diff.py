@@ -22,6 +22,7 @@ from pipeline.diff import (
     icp,
     move_rigid,
     quat_mul,
+    repeat_conflicts,
     rotation_to_quat,
     sh0,
 )
@@ -108,6 +109,24 @@ def zbuffer_renderer(g: object):
         return image, np.where(np.isfinite(depth), depth, 0.0), alpha
 
     return render
+
+
+def test_repeat_veto_needs_visible_conflicting_geometry() -> None:
+    surface = np.array([[0.0, 0.0, 2.0]])
+    cameras = TrainingScene(
+        names=("0.jpg", "1.jpg", "2.jpg"),
+        image_paths=(),
+        K=np.repeat(np.array([[[40.0, 0, 20], [0, 40.0, 20], [0, 0, 1]]]), 3, axis=0),
+        world_to_cam=np.repeat(np.eye(4)[None], 3, axis=0),
+        sizes=np.repeat([[40, 40]], 3, axis=0),
+        points_xyz=surface,
+        points_rgb=np.zeros((1, 3), np.uint8),
+    )
+    # In front of the repeat's surface, on it, hidden behind it, and out of view.
+    candidates = np.array([[0.0, 0.0, 1.0], [0.0, 0.0, 2.0], [0.0, 0.0, 3.0], [5.0, 0.0, 2.0]])
+    removed, added = repeat_conflicts(candidates, candidates, splat(surface), cameras, zbuffer_renderer, DiffSettings())
+    assert removed.tolist() == [True, False, False, False]
+    assert added.tolist() == [False, True, False, False]
 
 
 def test_added_removed_unfilmed_and_floaters() -> None:

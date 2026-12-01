@@ -343,17 +343,27 @@ def clean_placed(newer: str, job_id: str) -> dict:
     cpu=8.0,
     memory=32768,
 )
-def diff_step(older: str, older_run: str, newer: str, job_id: str) -> dict:
+def diff_step(older: str, older_run: str, newer: str, job_id: str, *, repeat_before: dict | None = None) -> dict:
     """Diff of the older commit's clean.ply and the placed newer splat (placed/clean.ply), both
     in the older frame; writes diff.json, and diff.ply, newer_aligned.ply and older_shown.ply
     into the job folder."""
     from infra.reconstruction import compare
+    from pipeline.paths import diff_job_id
 
     vol = Path(VOLUME_MOUNT)
     old_dir = vol / volume_run_dir(older, older_run)
     job_dir = vol / volume_run_dir(newer, job_id)
     runs_volume.reload()
-    result = compare(old_dir, job_dir / "placed", job_dir)
+    repeat = None
+    if repeat_before is not None:
+        ref = vol / volume_run_dir(repeat_before["commit"], diff_job_id(older))
+        registration = json.loads((ref / "registration.json").read_text())
+        if not registration.get("ok") or any(
+            registration.get(key) != repeat_before[key] for key in ("matrix", "joint_to_older")
+        ):
+            raise ValueError("The cached Modal repeat placement changed. Align the repeat capture again.")
+        repeat = ref / "placed"
+    result = compare(old_dir, job_dir / "placed", job_dir, repeat_before=repeat)
     runs_volume.commit()
     return result
 

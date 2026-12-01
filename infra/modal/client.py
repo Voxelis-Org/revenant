@@ -270,6 +270,8 @@ def remote_diff(
     out_dir: Path,
     redo_registration: bool = False,
     train_settings: dict | None = None,
+    *,
+    repeat_before: dict | None = None,
 ) -> dict:
     """On Modal: register the newer commit into the older one's frame (joint solve), train the
     newer commit again on the joint poses in that frame (place.py), clean it, and diff. Writes
@@ -351,7 +353,8 @@ def remote_diff(
                     clean = modal_app.clean_placed.remote(newer, job)
                     placed = {"reg_id": registration["reg_id"], "settings": settings, "train": train, "clean": clean}
                     atomic_write_json(placed_file, json.loads(json.dumps(placed, default=str)))
-                result = modal_app.diff_step.remote(older, older_run, newer, job)
+                options = {"repeat_before": repeat_before} if repeat_before is not None else {}
+                result = modal_app.diff_step.remote(older, older_run, newer, job, **options)
                 if result.get("ok"):  # SOG copies for the web viewer (T19), on the CPU clean image
                     try:
                         result["view_copies"] = modal_app.diff_view_copies.remote(newer, job)
