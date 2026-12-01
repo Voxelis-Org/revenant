@@ -29,10 +29,10 @@ from typing import Literal
 
 from api.common import DIFF_FILES, JOB_ID, JOBS_FOLDER, PLACES_FOLDER, UPLOADS_FOLDER
 from api.jobs import ACTIVE, STATES
-from pipeline.colmap_io import REQUIRED_FILES
 from pipeline.errors import PlyFormatError
 from pipeline.fsutil import inside, sha256_file
 from pipeline.paths import COMMIT_NAME, DIFFS_FOLDER, NAME_JOIN, diff_dir
+from pipeline.repeat import local_placement_cached
 from pipeline.reports import RUN_STATUSES, SHA256_HEX
 from pipeline.splat_ply import parse_header
 
@@ -589,14 +589,7 @@ class _Checker:
             and all(reg.get(key) == repeat[key] for key in transforms)
         )
         if same_alignment and backend == "local":
-            cache = folder / "_local"
-            placed = cache / "placed"
-            sparse = placed / "scene" / "sparse" / "0"
-            same_alignment = (
-                _obj(_read(cache / "placed.json")).get("reg_id") == reg_id
-                and (placed / "clean.ply").is_file()
-                and all((sparse / entry).is_file() for entry in REQUIRED_FILES)
-            )
+            same_alignment = local_placement_cached(folder, reg_id)
         elif same_alignment:
             # A stopped Modal rerun can leave a new registration beside the old summary.
             latest = _obj(_read(folder / "registration.json"))

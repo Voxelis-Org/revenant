@@ -32,6 +32,16 @@ _SGR = {"commit": "33", "removed": "31", "added": "32", "appearance": "33", "dim
 _BAR = {"removed": "-", "added": "+", "appearance": "~"}  # stat bar character per region kind
 _LABEL = {"appearance": "colour"}  # a short kind name keeps the stat columns at 7 characters
 
+# What a repeat capture (`revenant diff --repeat-before`, pipeline/diff.py repeat_conflicts) can
+# and cannot vouch for. Shown with every repeat-checked diff; reports without `repeat_before` get none.
+REPEAT_LIMITS = (
+    "The repeat only vetoes removed or added candidates it saw evidence against; points it never "
+    "observed, or saw only behind something, keep the two-capture verdict.",
+    "It cannot find a change the two-capture diff missed, and changed-appearance (amber) regions "
+    "are not checked against it.",
+    "The report does not record which remaining regions the repeat covered, so a kept region is not confirmed by it.",
+)
+
 Paint = Callable[[str, str], str]
 
 
@@ -145,9 +155,48 @@ def change_summary(report: object) -> dict:
         "views": [v for v in views if isinstance(v, str)] if isinstance(views, list) else [],
         "seconds": _num(r.get("seconds")),
         "older_run": _str(r.get("older_run")),
+        "repeat": repeat_provenance(r),
     }
     summary["headline"] = headline(summary)
     return attach_cautions(summary)
+
+
+def repeat_provenance(report: object) -> dict | None:
+    """The repeat capture a diff was checked against, or None for a two-capture diff (and for
+    reports written before repeat checks): {"commit", "run_id", "reg_id", "rejected": {"removed",
+    "added"} candidate Gaussians it contradicted (null when not recorded), "limitations"}. Pure."""
+    r = _dict(report)
+    if r.get("repeat_before") is None:
+        return None
+    rb = _dict(r.get("repeat_before"))
+    raw = _dict(r.get("counts")).get("repeat_rejected")
+    rejected = None
+    if isinstance(raw, dict):
+        rejected = {"removed": _count(raw.get("removed")), "added": _count(raw.get("added"))}
+    return {
+        "commit": _str(rb.get("commit")),
+        "run_id": _str(rb.get("run_id")),
+        "reg_id": _str(rb.get("reg_id")),
+        "rejected": rejected,
+        "limitations": list(REPEAT_LIMITS),
+    }
+
+
+def repeat_lines(s: dict) -> list[str]:
+    """Text lines on a summary's repeat capture; [] for a two-capture diff."""
+    rp = s.get("repeat")
+    if not rp:
+        return []
+    line = f"Checked against repeat capture {rp['commit'] or '?'} (run {rp['run_id'] or '?'})"
+    rej = rp["rejected"]
+    if rej is not None:
+        line += (
+            f": it contradicted {_fmt(rej['removed'])} removed and {_fmt(rej['added'])} added candidate splats, "
+            "which were dropped"
+        )
+    elif s["status"] == "diff":
+        line += ": the report does not record how many candidates it contradicted"
+    return ["", line + ".", "Repeat limits:", *(f"    {note}" for note in rp["limitations"])]
 
 
 # --- caution hints -------------------------------------------------------------------------------
@@ -503,6 +552,7 @@ def format_summary(
     lines = [p("commit", f"diff {pair}")]
     if s["status"] != "diff":
         lines += [headline(s, p), "Open each commit on its own to see it in 3D."]
+        lines += repeat_lines(s)
         return "\n".join(lines) + "\n"
     a = s["alignment"]
     lines.append(
@@ -537,6 +587,7 @@ def format_summary(
         + (p("appearance", f"{_fmt(c['appearance'])} changed appearance(~), ") if c.get("appearance") else "")
         + p("dim", f"{_fmt(c['unfilmed'])} unfilmed")
     )
+    lines += repeat_lines(s)
     lines += _caution_lines(s)
     if views:
         lines += ["", f"Check sheets ({len(views)}):"] + [f"    {v}" for v in views]
@@ -562,6 +613,11 @@ def format_log(log: dict, *, color: bool = False) -> str:
         d = c["diff"]
         if d is not None:
             lines += ["", f"    {d['older']}{RANGE_SEP}{c['name']}: " + headline(d, p)]
+            if d.get("repeat"):
+                lines.append(
+                    f"    checked against repeat capture {d['repeat']['commit'] or '?'}; "
+                    "regions it did not observe keep the two-capture verdict"
+                )
     return "\n".join(lines) + "\n"
 
 

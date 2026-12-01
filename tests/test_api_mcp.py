@@ -542,3 +542,21 @@ def test_kiro_power_is_well_formed() -> None:
     for name in mcp.TOOL_NAMES:
         if name not in ("show_commit", "check_sheet"):
             assert name in skill, name
+
+
+def test_repeat_provenance_reaches_list_places_and_what_changed(tmp_path: Path) -> None:
+    build_outputs(tmp_path)
+    make_commit(tmp_path, "r")
+    folder = tmp_path / "_diffs" / "b__c"
+    report = json.loads((folder / "report.json").read_text())
+    repeat = {"commit": "r", "run_id": "run-r", "reg_id": "x", "matrix": [], "joint_to_older": []}
+    (folder / "report.json").write_text(json.dumps({**report, "repeat_before": repeat}))
+    server = mcp.McpServer(tmp_path, log=lambda _line: None)
+    places = tool(server, "list_places")
+    assert places["structuredContent"]["places"][0]["latest_diff"]["repeat_before"] == "r"
+    assert "checked against repeat capture r" in text_of(places)
+    changed = tool(server, "what_changed", older="b", newer="c")
+    assert changed["structuredContent"]["repeat"]["commit"] == "r"
+    assert "Repeat limits:" in text_of(changed)
+    plain = tool(server, "what_changed", older="a", newer="b")
+    assert plain["structuredContent"]["repeat"] is None and "Repeat limits" not in text_of(plain)

@@ -14,6 +14,7 @@ import os
 import signal
 from dataclasses import dataclass, field
 from pathlib import Path
+from shutil import rmtree
 from wsgiref.util import FileWrapper, setup_testing_defaults
 from wsgiref.validate import validator
 
@@ -26,6 +27,7 @@ from api.app import make_app
 from api.common import JobLimit, NotFound, SpendRefused
 from api.jobs import JobQueue
 from api.server import make_server, serve
+from tests.test_repeat import repeat_world
 
 RUN_ID = "20261121-083315-a0a434"
 JOB_FIELDS = (
@@ -93,10 +95,14 @@ class FakeJobs:
             args += ["--priors", priors]
         return self._add(kind="commit", commit=commit, place=place, then_diff=then_diff, args=args)
 
-    def submit_diff(self, older: str, newer: str, *, parent: str | None = None) -> dict:
+    def submit_diff(self, older: str, newer: str, *, parent: str | None = None, repeat: str | None = None) -> dict:
         self.check_can_submit()
-        self.diff_calls.append((older, newer, parent))
-        return self._add(kind="diff", older=older, newer=newer, parent=parent, args=["diff", older, newer])
+        if repeat is None:
+            self.diff_calls.append((older, newer, parent))
+        else:
+            self.diff_calls.append((older, newer, parent, repeat))
+        args = ["diff", older, newer] + (["--repeat-before", repeat] if repeat else [])
+        return self._add(kind="diff", older=older, newer=newer, parent=parent, repeat=repeat, args=args)
 
     def get(self, job_id: str) -> dict:
         if job_id not in self.records:
@@ -714,6 +720,7 @@ def test_diffs_list_and_report(app, root: Path) -> None:
             "seconds": 12.5,
             "has_ply": True,
             "counts": {"added": 3, "removed": 1, "unfilmed": 2, "same_share": 0.9, "region_counts": {"added": 1}},
+            "repeat_before": None,
         }
     ]
     assert call(app, path="/api/v1/diffs/a/b").json()["counts"]["added"] == 3
@@ -1193,3 +1200,123 @@ def test_the_sog_viewing_copy_is_served_as_a_zip(app, root: Path) -> None:
     assert r.status == 200 and r.body == b"PK\x03\x04sog"
     assert dict(r.headers)["Content-Type"] == "application/zip"
     assert call(app, path="/api/v1/commits/a/files/splat/clean.zip").status == 404
+
+
+# --- repeat captures (POST /diffs with repeat_before, docs/api.md) -------------------------------
+
+
+@pytest.mark.parametrize("backend", ["modal", "local"])
+def test_post_diffs_with_an_eligible_repeat_queues_it(root: Path, backend: str) -> None:
+    repeat_world(root, backend)
+    jobs = FakeJobs()
+    jobs.local = backend == "local"  # type: ignore[attr-defined]
+    r = call(
+        make_app(root, jobs), "POST", "/api/v1/diffs", json_body={"older": "a", "newer": "b", "repeat_before": "r"}
+    )
+    assert r.status == 202 and r.json()["repeat"] == "r"
+    assert jobs.diff_calls == [("a", "b", None, "r")]
+
+
+def test_post_diffs_without_a_repeat_is_unchanged(app, root: Path, jobs: FakeJobs) -> None:
+    repeat_world(root)
+    for body in ({"older": "a", "newer": "b"}, {"older": "a", "newer": "b", "repeat_before": None}):
+        assert call(app, "POST", "/api/v1/diffs", json_body=body).status == 202
+    assert jobs.diff_calls == [("a", "b", None), ("a", "b", None)]
+
+
+@pytest.mark.parametrize(
+    ("change", "code"),
+    [
+        ("missing", "missing"),
+        ("unfinished", "not_completed"),
+        ("unaligned", "not_aligned"),
+        ("stale", "stale_alignment"),
+        ("other-backend", "other_backend"),
+        ("same-video", "same_capture"),
+    ],
+)
+def test_post_diffs_refuses_an_ineligible_repeat_before_queueing(
+    app, root: Path, jobs: FakeJobs, change: str, code: str
+) -> None:
+    folder = repeat_world(root)
+    if change == "missing":
+        rmtree(root / "r")
+    elif change == "unfinished":
+        report = root / "r" / "report.json"
+        report.write_text(json.dumps({**json.loads(report.read_text()), "status": "failed"}))
+    elif change == "unaligned":
+        rmtree(folder)
+    elif change == "stale":
+        report = root / "a" / "report.json"
+        report.write_text(json.dumps({**json.loads(report.read_text()), "run_id": "run-a2"}))
+    elif change == "other-backend":
+        summary = folder / "report.json"
+        summary.write_text(json.dumps({**json.loads(summary.read_text()), "backend": "local"}))
+    else:
+        report = root / "r" / "report.json"
+        report.write_text(json.dumps({**json.loads(report.read_text()), "video_sha256": "a" * 64}))
+    if change == "stale":
+        plain = call(app, "POST", "/api/v1/diffs", json_body={"older": "a", "newer": "b"})
+        assert plain.status == 202  # the pair itself is still fine
+        jobs.diff_calls.clear()
+    r = call(app, "POST", "/api/v1/diffs", json_body={"older": "a", "newer": "b", "repeat_before": "r"})
+    assert r.status == 409 and r.error() == "repeat_ineligible"
+    assert f"({code})" in r.json()["error"]["message"]
+    assert jobs.diff_calls == []
+
+
+def test_post_diffs_refuses_a_malformed_repeat(app, root: Path, jobs: FakeJobs) -> None:
+    repeat_world(root)
+    for repeat in ("a", "b", "R", 3, ""):
+        body = {"older": "a", "newer": "b", "repeat_before": repeat}
+        assert call(app, "POST", "/api/v1/diffs", json_body=body).error() == "bad_request"
+    assert jobs.diff_calls == []
+
+
+def test_post_diffs_with_a_repeat_respects_spend_and_the_limit(root: Path) -> None:
+    repeat_world(root)
+    body = {"older": "a", "newer": "b", "repeat_before": "r"}
+    for jobs, code in ((FakeJobs(approved=False), "spend_not_approved"), (FakeJobs(max_jobs=0), "job_limit")):
+        assert call(make_app(root, jobs), "POST", "/api/v1/diffs", json_body=body).error() == code
+        assert jobs.diff_calls == []
+
+
+def test_post_diffs_with_a_repeat_on_the_real_queue(root: Path) -> None:
+    repeat_world(root)
+    queue = JobQueue(root, launcher=None, approved=True, env={})  # type: ignore[arg-type]
+    app = make_app(root, queue)
+    body = {"older": "a", "newer": "b", "repeat_before": "r"}
+    job = call(app, "POST", "/api/v1/diffs", json_body=body).json()
+    assert job["repeat"] == "r" and job["args"] == ["diff", "a", "b", "--views", "3", "--repeat-before", "r"]
+    # one active diff per pair, with or without a repeat
+    again = call(app, "POST", "/api/v1/diffs", json_body={"older": "a", "newer": "b"})
+    assert again.status == 409 and again.error() == "conflict"
+
+
+def test_repeat_candidates_explain_each_commit_of_the_place(app, root: Path) -> None:
+    repeat_world(root)
+    make_commit(root, "s")  # completed but never aligned to a
+    store.create_place(root, "desk", ["a", "b", "r", "s"])
+    r = call(app, path="/api/v1/diffs/a/b/repeat-candidates", query="place=desk")
+    data = r.json()
+    assert data["backend"] == "modal" and (data["older"], data["newer"]) == ("a", "b")
+    assert [(x["commit"], x["eligible"], x["code"]) for x in data["candidates"]] == [
+        ("r", True, None),
+        ("s", False, "not_aligned"),
+    ]
+    everywhere = call(app, path="/api/v1/diffs/a/b/repeat-candidates").json()["candidates"]
+    assert [x["commit"] for x in everywhere] == ["r", "s"]
+    assert call(app, path="/api/v1/diffs/a/a/repeat-candidates").error() == "bad_request"
+    assert call(app, path="/api/v1/diffs/a/b/repeat-candidates", query="place=nowhere").error() == "not_found"
+
+
+def test_diff_summaries_name_their_repeat_and_old_reports_have_none(app, root: Path) -> None:
+    folder = make_diff(root, "a", "b")
+    assert call(app, path="/api/v1/diffs").json()["diffs"][0]["repeat_before"] is None
+    report = json.loads((folder / "report.json").read_text())
+    report["repeat_before"] = {"commit": "r", "run_id": "run-r", "reg_id": "x"}
+    (folder / "report.json").write_text(json.dumps(report))
+    assert call(app, path="/api/v1/diffs").json()["diffs"][0]["repeat_before"] == "r"
+    report["repeat_before"] = {"commit": "../r"}
+    (folder / "report.json").write_text(json.dumps(report))
+    assert call(app, path="/api/v1/diffs").json()["diffs"][0]["repeat_before"] is None

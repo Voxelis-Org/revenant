@@ -17,6 +17,7 @@ from pipeline.errors import ToolFailure, UsageError
 from pipeline.fsutil import atomic_write_json, file_lock, reset_dir, sha256_file
 from pipeline.paths import COMMIT_NAME, NAME_JOIN, diff_dir, outputs_root, run_paths
 from pipeline.project import OUTPUTS_ENV, Project, find_project, init_project
+from pipeline.repeat import RepeatRefused, repeat_placement
 from pipeline.reports import Report, read_report, utc_now, write_report
 from pipeline.run import FolderState, RunRequest, folder_state, run_commit
 from pipeline.settings import DEFAULT_PRESET, PRESETS, PRIOR_MODES, parse_train_options, preset_settings
@@ -400,40 +401,10 @@ def _diff(
 
 
 def _repeat_placement(root: Path, older: str, newer: str, repeat: str, local: bool) -> dict:
-    if repeat in (older, newer):
-        raise UsageError("--repeat-before needs a third, independently filmed capture of the older state")
     try:
-        folder = diff_dir(root, older, repeat)
-    except ValueError as exc:
-        raise UsageError(str(exc)) from exc
-    reports = {name: read_report(run_paths(root, name)) or {} for name in (older, newer, repeat)}
-    reference = reports[repeat]
-    if reference.get("status") != "completed" or not reference.get("run_id"):
-        raise UsageError(f"{repeat} is not a completed commit")
-    if reference.get("video_sha256") in (reports[older].get("video_sha256"), reports[newer].get("video_sha256")):
-        raise UsageError("--repeat-before needs a third, independently filmed capture of the older state")
-    try:
-        summary = json.loads((folder / "report.json").read_text())
-        reg = summary["registration"]
-        placed = summary["placed"]
-        if (
-            summary["backend"] == ("local" if local else "modal")
-            and reg["ok"]
-            and reg["placed"]
-            and placed["reg_id"] == reg["reg_id"]
-            and reg["older_run"] == reports[older]["run_id"]
-            and reg["newer_run"] == reference["run_id"]
-        ):
-            return {
-                "commit": repeat,
-                "run_id": reference["run_id"],
-                "reg_id": reg["reg_id"],
-                "matrix": reg["matrix"],
-                "joint_to_older": reg["joint_to_older"],
-            }
-    except (OSError, KeyError, ValueError, TypeError):
-        pass
-    raise UsageError(f"align the repeat capture on the same backend first with `revenant diff {older} {repeat}`")
+        return repeat_placement(root, older, newer, repeat, "local" if local else "modal")
+    except RepeatRefused as exc:
+        raise UsageError(exc.message) from exc
 
 
 def _compare(

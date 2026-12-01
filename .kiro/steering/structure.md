@@ -18,7 +18,7 @@ outputs/         local run results, git-ignored
 ## pipeline/
 
 Modules: `probe frame_select colmap_run colmap_io solve_check scene priors walls splat_ply cleanup
-splat_check register place diff web_splat` and `paths settings errors fsutil reports spend_gate tools child
+splat_check register place diff web_splat repeat` and `paths settings errors fsutil reports spend_gate tools child
 project run cli`. Only `cli.py` imports `infra/`. It loads the local backend on demand and the
 Modal client after the Spend_Gate passes. No torch or gsplat at import time.
 

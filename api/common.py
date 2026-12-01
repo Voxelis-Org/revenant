@@ -50,6 +50,12 @@ class Conflict(ApiError):
     status, code = 409, "conflict"
 
 
+class RepeatIneligible(Conflict):
+    """A repeat capture `POST /diffs` cannot use; the message says why and how to fix it."""
+
+    code = "repeat_ineligible"
+
+
 class TooLarge(ApiError):
     status, code = 413, "too_large"
 
