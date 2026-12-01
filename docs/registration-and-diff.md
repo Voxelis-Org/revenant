@@ -19,6 +19,14 @@ Choose **Review and export evidence** when sheets are available. `revenant show 
 reads the summary and region list from disk. The legacy `scripts/view.py` uses
 `/d/<older>__<newer>`. [Web app](web.md) · [History and MCP](mcp.md)
 
+When you filmed the older state twice, you can use the second recording to check geometric changes.
+Commit that recording as its own capture and align it with the older commit by running
+`revenant diff <older> <repeat>` on the same backend. Then run
+`revenant diff <older> <newer> --repeat-before <repeat>`. A removed candidate is suppressed when
+the repeat sees past it, and an added candidate is suppressed when the repeat already sees it on
+the surface. Occluded or uncovered points cast no vote. The comparison report
+records the repeat's run and the number of candidate Gaussians it contradicted.
+
 The joint solve and rendered-depth comparison build on methods from `omnisplat`
 (`visit_register.py` and `view_changes.py`, November 18, 2026). [Reconstruction notes](reconstruction-notes.md)
 

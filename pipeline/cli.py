@@ -60,6 +60,9 @@ def build_parser() -> argparse.ArgumentParser:
     diff.add_argument("older", help="the older commit's name")
     diff.add_argument("newer", help="the newer commit's name")
     diff.add_argument("--redo-registration", action="store_true", help="solve the alignment again")
+    diff.add_argument(
+        "--repeat-before", metavar="COMMIT", help="check geometric changes against an aligned repeat of the older state"
+    )
     diff.add_argument("--views", type=int, default=0, metavar="N", help="also render N check sheets (views/)")
     serve = sub.add_parser("serve", help="serve the API and web app on 127.0.0.1")
     gui = sub.add_parser("gui", help="serve the web app and open it in your browser")
@@ -194,7 +197,15 @@ def _dispatch(args: argparse.Namespace) -> int:
     root = Path(override).resolve() if override else (project.outputs if project else outputs_root())
     local = project is not None or getattr(args, "local", False)
     if args.command == "diff":
-        return _diff(args.older, args.newer, args.redo_registration, args.views, root=root, local=local)
+        return _diff(
+            args.older,
+            args.newer,
+            args.redo_registration,
+            args.views,
+            root=root,
+            local=local,
+            repeat_before=args.repeat_before,
+        )
     if args.command in ("serve", "gui"):
         from api.server import serve
 
@@ -362,7 +373,16 @@ def _remote_cameras(video: Path, name: str, root: Path, frame_cap: int) -> int |
     return None
 
 
-def _diff(older: str, newer: str, redo_registration: bool, views: int, *, root: Path, local: bool) -> int:
+def _diff(
+    older: str,
+    newer: str,
+    redo_registration: bool,
+    views: int,
+    *,
+    root: Path,
+    local: bool,
+    repeat_before: str | None = None,
+) -> int:
     for name in (older, newer):
         if COMMIT_NAME.fullmatch(name) is None:
             print(f"commit names must match {COMMIT_NAME.pattern}, got {name!r}", file=sys.stderr)
@@ -373,11 +393,56 @@ def _diff(older: str, newer: str, redo_registration: bool, views: int, *, root: 
         print(str(exc), file=sys.stderr)
         return EXIT_USAGE
     with _local_lock(root, local):
-        return _compare(older, newer, redo_registration, views, root, out_dir, local=local)
+        return _compare(older, newer, redo_registration, views, root, out_dir, local=local, repeat_before=repeat_before)
+
+
+def _repeat_placement(root: Path, older: str, newer: str, repeat: str, local: bool) -> dict:
+    if repeat in (older, newer):
+        raise UsageError("--repeat-before needs a third, independently filmed capture of the older state")
+    try:
+        folder = diff_dir(root, older, repeat)
+    except ValueError as exc:
+        raise UsageError(str(exc)) from exc
+    reports = {name: read_report(run_paths(root, name)) or {} for name in (older, newer, repeat)}
+    reference = reports[repeat]
+    if reference.get("status") != "completed" or not reference.get("run_id"):
+        raise UsageError(f"{repeat} is not a completed commit")
+    if reference.get("video_sha256") in (reports[older].get("video_sha256"), reports[newer].get("video_sha256")):
+        raise UsageError("--repeat-before needs a third, independently filmed capture of the older state")
+    try:
+        summary = json.loads((folder / "report.json").read_text())
+        reg = summary["registration"]
+        placed = summary["placed"]
+        if (
+            summary["backend"] == ("local" if local else "modal")
+            and reg["ok"]
+            and reg["placed"]
+            and placed["reg_id"] == reg["reg_id"]
+            and reg["older_run"] == reports[older]["run_id"]
+            and reg["newer_run"] == reference["run_id"]
+        ):
+            return {
+                "commit": repeat,
+                "run_id": reference["run_id"],
+                "reg_id": reg["reg_id"],
+                "matrix": reg["matrix"],
+                "joint_to_older": reg["joint_to_older"],
+            }
+    except (OSError, KeyError, ValueError, TypeError):
+        pass
+    raise UsageError(f"align the repeat capture on the same backend first with `revenant diff {older} {repeat}`")
 
 
 def _compare(
-    older: str, newer: str, redo_registration: bool, views: int, root: Path, out_dir: Path, *, local: bool
+    older: str,
+    newer: str,
+    redo_registration: bool,
+    views: int,
+    root: Path,
+    out_dir: Path,
+    *,
+    local: bool,
+    repeat_before: str | None = None,
 ) -> int:
     runs = {}
     for name in (older, newer):
@@ -386,6 +451,7 @@ def _compare(
             print(f"{name} is not a completed commit; run `revenant commit` for it first", file=sys.stderr)
             return EXIT_USAGE
         runs[name] = report["run_id"]
+    repeat = _repeat_placement(root, older, newer, repeat_before, local) if repeat_before is not None else None
     if not local and not approved(os.environ):
         print(f"the diff runs on Modal: set {ENV_VAR}=1")
         return EXIT_READY
@@ -398,7 +464,8 @@ def _compare(
     out_dir.mkdir(parents=True, exist_ok=True)
     start = time.monotonic()
     try:
-        result = diff_backend(older_root, runs[older], newer_root, runs[newer], out_dir, redo_registration)
+        options = {"repeat_before": repeat} if repeat is not None else {}
+        result = diff_backend(older_root, runs[older], newer_root, runs[newer], out_dir, redo_registration, **options)
     except Exception as exc:
         if not local:
             raise
@@ -420,6 +487,8 @@ def _compare(
         "counts": diff.get("counts", {}),
         "views": [],
     }
+    if repeat is not None:
+        summary["repeat_before"] = repeat
     atomic_write_json(out_dir / "report.json", json.loads(json.dumps(summary, default=str)))
     if not diff.get("ok"):
         print(f"no diff: {summary['reason']}")
