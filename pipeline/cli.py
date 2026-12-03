@@ -5,24 +5,29 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import signal
 import sys
+import threading
 import time
-from collections.abc import Sequence
-from contextlib import nullcontext
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from pipeline.errors import ToolFailure, UsageError
 from pipeline.fsutil import atomic_write_json, file_lock, reset_dir, sha256_file
 from pipeline.paths import COMMIT_NAME, NAME_JOIN, diff_dir, outputs_root, run_paths
 from pipeline.project import OUTPUTS_ENV, Project, find_project, init_project
-from pipeline.reports import read_report
+from pipeline.repeat import RepeatRefused, repeat_placement
+from pipeline.reports import Report, read_report, utc_now, write_report
 from pipeline.run import FolderState, RunRequest, folder_state, run_commit
-from pipeline.settings import PRIOR_MODES, Settings, TrainSettings
+from pipeline.settings import DEFAULT_PRESET, PRESETS, PRIOR_MODES, parse_train_options, preset_settings
 from pipeline.spend_gate import ENV_VAR, approved
 from pipeline.tools import ColmapCli, FfmpegDecoder, FfprobeTool, ModalTool, SubprocessChildRunner, Tools
 
 EXIT_USAGE = 2
 EXIT_READY = 3
+EXIT_INTERRUPTED = 130  # 128 + SIGINT, as a shell reports Ctrl-C
+INTERRUPTED = "interrupted: run the same command again to continue"
 REMOTE_CAMERAS = True  # tests turn this off and use fakes locally
 
 
@@ -39,10 +44,26 @@ def build_parser() -> argparse.ArgumentParser:
     commit.add_argument("--name", required=True, help=f"the Commit_Name, matching {COMMIT_NAME.pattern}")
     commit.add_argument("--until", choices=["cameras"], help="stop after the cameras step (no training)")
     commit.add_argument("--priors", choices=PRIOR_MODES, default="none", help="optional depth or wall-refined geometry")
+    commit.add_argument(
+        "--preset",
+        choices=list(PRESETS),
+        default=DEFAULT_PRESET,
+        help="frame cap / training steps / splat cap: fast 120/7k/1M, default 150/15k/1M, quality 200/30k/2M",
+    )
+    commit.add_argument(
+        "--train-option",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="override one training setting, e.g. exposure_lr=0 or holdout_every=8 (repeatable)",
+    )
     diff = sub.add_parser("diff", help="what changed between two completed commits")
     diff.add_argument("older", help="the older commit's name")
     diff.add_argument("newer", help="the newer commit's name")
     diff.add_argument("--redo-registration", action="store_true", help="solve the alignment again")
+    diff.add_argument(
+        "--repeat-before", metavar="COMMIT", help="check geometric changes against an aligned repeat of the older state"
+    )
     diff.add_argument("--views", type=int, default=0, metavar="N", help="also render N check sheets (views/)")
     serve = sub.add_parser("serve", help="serve the API and web app on 127.0.0.1")
     gui = sub.add_parser("gui", help="serve the web app and open it in your browser")
@@ -126,11 +147,42 @@ def main(argv: Sequence[str] | None = None) -> int:
     except SystemExit as exc:  # usage line already printed to stderr (1.8)
         return exc.code if isinstance(exc.code, int) else EXIT_USAGE
 
+    job_command = args.command in ("commit", "diff")
+    serve_command = args.command in ("serve", "gui")
     try:
-        return _dispatch(args)
+        with _terminate_as_interrupt(job_command or serve_command):
+            return _dispatch(args)
     except (UsageError, OSError, ToolFailure) as exc:
         print(str(exc), file=sys.stderr)
         return EXIT_USAGE
+    except KeyboardInterrupt:
+        if not job_command:
+            raise
+        print(INTERRUPTED, file=sys.stderr)
+        return EXIT_INTERRUPTED
+
+
+@contextmanager
+def _terminate_as_interrupt(active: bool) -> Iterator[None]:
+    """Unwind CLI jobs and the server on termination, allowing cleanup after the first signal."""
+    signals = [signal.SIGINT, signal.SIGTERM]
+    if hasattr(signal, "SIGHUP"):
+        signals.append(signal.SIGHUP)
+    if not active or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def interrupt(signum: int, frame: object) -> None:
+        for s in signals:
+            signal.signal(s, signal.SIG_IGN)
+        raise KeyboardInterrupt
+
+    previous = {s: signal.signal(s, interrupt) for s in signals}
+    try:
+        yield
+    finally:
+        for s, handler in previous.items():
+            signal.signal(s, handler)
 
 
 def _dispatch(args: argparse.Namespace) -> int:
@@ -146,7 +198,15 @@ def _dispatch(args: argparse.Namespace) -> int:
     root = Path(override).resolve() if override else (project.outputs if project else outputs_root())
     local = project is not None or getattr(args, "local", False)
     if args.command == "diff":
-        return _diff(args.older, args.newer, args.redo_registration, args.views, root=root, local=local)
+        return _diff(
+            args.older,
+            args.newer,
+            args.redo_registration,
+            args.views,
+            root=root,
+            local=local,
+            repeat_before=args.repeat_before,
+        )
     if args.command in ("serve", "gui"):
         from api.server import serve
 
@@ -196,12 +256,25 @@ def _commit(args: argparse.Namespace, root: Path, project: Project | None, *, lo
         print(f"cannot read video: {args.video}", file=sys.stderr)
         return EXIT_USAGE
 
+    try:
+        options = parse_train_options(args.train_option)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_USAGE
+    settings = preset_settings(args.preset, prior_mode=args.priors, train_options=options)
     if REMOTE_CAMERAS and not local:
-        code = _remote_cameras(video, args.name, root)
+        code = _remote_cameras(video, args.name, root, settings.frames.frame_cap)
         if code is not None:
             return code
-    req = RunRequest(video=video, video_arg=args.video, commit_name=args.name, until=args.until, local=local)
-    settings = Settings(train=TrainSettings(prior_mode=args.priors))
+    req = RunRequest(
+        video=video,
+        video_arg=args.video,
+        commit_name=args.name,
+        until=args.until,
+        local=local,
+        preset=args.preset,
+        train_options=tuple(args.train_option),
+    )
     tools = real_tools()
     with _local_lock(root, local), _local_lock(root, local, f"commit-{args.name}"):
         if project:
@@ -272,7 +345,7 @@ def _history(command: str, target: str | None, root: Path) -> int:
     return 0
 
 
-def _remote_cameras(video: Path, name: str, root: Path) -> int | None:
+def _remote_cameras(video: Path, name: str, root: Path, frame_cap: int) -> int | None:
     """Frames and cameras on Modal unless the local Run_Folder already holds them. None to go on."""
     paths = run_paths(root, name)
     sha = sha256_file(video)
@@ -289,9 +362,12 @@ def _remote_cameras(video: Path, name: str, root: Path) -> int | None:
     from infra.modal.client import remote_cameras
 
     paths.root.mkdir(parents=True, exist_ok=True)
+    if read_report(paths) is None:
+        # Keep the video's identity even if the download or a later reset of reports/ is interrupted.
+        write_report(paths, Report(name, video.name, sha, started_at=utc_now()))
     for folder in (paths.frames, paths.match, paths.colmap, paths.scene, paths.reports):
         reset_dir(paths.root, folder)
-    code, out, err = remote_cameras(video, name, sha, paths.root)
+    code, out, err = remote_cameras(video, name, sha, paths.root, frame_cap)
     if code != 0:
         for line in out:
             print(line)
@@ -301,7 +377,16 @@ def _remote_cameras(video: Path, name: str, root: Path) -> int | None:
     return None
 
 
-def _diff(older: str, newer: str, redo_registration: bool, views: int, *, root: Path, local: bool) -> int:
+def _diff(
+    older: str,
+    newer: str,
+    redo_registration: bool,
+    views: int,
+    *,
+    root: Path,
+    local: bool,
+    repeat_before: str | None = None,
+) -> int:
     for name in (older, newer):
         if COMMIT_NAME.fullmatch(name) is None:
             print(f"commit names must match {COMMIT_NAME.pattern}, got {name!r}", file=sys.stderr)
@@ -312,11 +397,26 @@ def _diff(older: str, newer: str, redo_registration: bool, views: int, *, root: 
         print(str(exc), file=sys.stderr)
         return EXIT_USAGE
     with _local_lock(root, local):
-        return _compare(older, newer, redo_registration, views, root, out_dir, local=local)
+        return _compare(older, newer, redo_registration, views, root, out_dir, local=local, repeat_before=repeat_before)
+
+
+def _repeat_placement(root: Path, older: str, newer: str, repeat: str, local: bool) -> dict:
+    try:
+        return repeat_placement(root, older, newer, repeat, "local" if local else "modal")
+    except RepeatRefused as exc:
+        raise UsageError(exc.message) from exc
 
 
 def _compare(
-    older: str, newer: str, redo_registration: bool, views: int, root: Path, out_dir: Path, *, local: bool
+    older: str,
+    newer: str,
+    redo_registration: bool,
+    views: int,
+    root: Path,
+    out_dir: Path,
+    *,
+    local: bool,
+    repeat_before: str | None = None,
 ) -> int:
     runs = {}
     for name in (older, newer):
@@ -325,6 +425,7 @@ def _compare(
             print(f"{name} is not a completed commit; run `revenant commit` for it first", file=sys.stderr)
             return EXIT_USAGE
         runs[name] = report["run_id"]
+    repeat = _repeat_placement(root, older, newer, repeat_before, local) if repeat_before is not None else None
     if not local and not approved(os.environ):
         print(f"the diff runs on Modal: set {ENV_VAR}=1")
         return EXIT_READY
@@ -337,7 +438,8 @@ def _compare(
     out_dir.mkdir(parents=True, exist_ok=True)
     start = time.monotonic()
     try:
-        result = diff_backend(older_root, runs[older], newer_root, runs[newer], out_dir, redo_registration)
+        options = {"repeat_before": repeat} if repeat is not None else {}
+        result = diff_backend(older_root, runs[older], newer_root, runs[newer], out_dir, redo_registration, **options)
     except Exception as exc:
         if not local:
             raise
@@ -359,6 +461,8 @@ def _compare(
         "counts": diff.get("counts", {}),
         "views": [],
     }
+    if repeat is not None:
+        summary["repeat_before"] = repeat
     atomic_write_json(out_dir / "report.json", json.loads(json.dumps(summary, default=str)))
     if not diff.get("ok"):
         print(f"no diff: {summary['reason']}")
@@ -387,6 +491,14 @@ def _compare(
         f"added: {c['added']}, removed: {c['removed']}, unfilmed: {c['unfilmed']}, "
         f"regions: {c['region_counts']}, same surface {c['same_share']:.0%}"
     )
+    if c.get("alignment_uncertain"):
+        fine = c.get("fine_alignment", {})
+        moved = sum(v * v for v in fine.get("shift", [0, 0, 0])) ** 0.5
+        print(
+            "warning: the two commits did not line up well (fine alignment moved the newer one "
+            f"{moved:.3g} units, {fine.get('turn_deg', 0):.1f} degrees); "
+            "changes may be missed or invented. Film both videos along the same path."
+        )
     print(f"report: {(out_dir / 'report.json').absolute()}")
     return 0
 

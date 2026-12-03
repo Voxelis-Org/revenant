@@ -15,6 +15,8 @@ PLACE_NAME = COMMIT_NAME  # same rule as Commit_Names: [a-z0-9][a-z0-9_-]{0,63}
 JOB_ID = re.compile(r"^j-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$")
 VIDEO_EXTENSIONS = (".mp4", ".mov", ".m4v", ".webm", ".mkv")
 DIFF_FILES = ("diff.ply", "newer_aligned.ply", "older_shown.ply")
+# Their SOG viewing copies (pipeline/splat_view.py, T19), served when present and not older than the PLY.
+DIFF_VIEW_FILES = ("diff.sog", "newer_aligned.sog", "older_shown.sog")
 
 
 class ApiError(Exception):
@@ -46,6 +48,12 @@ class NotFound(ApiError):
 
 class Conflict(ApiError):
     status, code = 409, "conflict"
+
+
+class RepeatIneligible(Conflict):
+    """A repeat capture `POST /diffs` cannot use; the message says why and how to fix it."""
+
+    code = "repeat_ineligible"
 
 
 class TooLarge(ApiError):

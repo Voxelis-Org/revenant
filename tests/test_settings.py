@@ -13,11 +13,12 @@ def test_defaults_match_the_requirements_table() -> None:
     d = s.Settings()
     assert d.probe.max_duration_s == 60.0
     assert d.frames.frame_cap == 150
-    assert d.frames.windows_per_second == 4
+    assert d.frames.windows_per_second == 15
     assert d.frames.scoring_width == 320
     assert d.frames.max_saved_edge == 1600
     assert d.frames.min_selected == 20
-    assert d.cameras.sequential_overlap == 15
+    assert d.cameras.sequential_overlap == 1
+    assert d.cameras.sequential_far_overlap == 10
     for timeout in (d.probe.tool_timeout_s, d.frames.tool_timeout_s, d.cameras.tool_timeout_s):
         assert timeout == 1200.0
     assert d.cameras.tie_points == 30
@@ -76,3 +77,33 @@ def test_settings_dict() -> None:
         s.settings_dict(s.CleanSettings)
     with pytest.raises(TypeError):
         s.settings_dict({"a": 1})
+
+
+# --- presets (T11) --------------------------------------------------------------------------------
+
+
+def test_presets_map_frames_steps_and_splat_cap() -> None:
+    from pipeline.settings import PRESETS, Settings, preset_settings
+
+    assert preset_settings("default") == Settings()  # the default preset is the dataclass defaults
+    got = {
+        name: (s.frames.frame_cap, s.train.steps, s.train.mcmc_cap)
+        for name, s in ((n, preset_settings(n)) for n in PRESETS)
+    }
+    assert got == {
+        "fast": (120, 7_000, 1_000_000),
+        "default": (150, 15_000, 1_000_000),
+        "quality": (200, 30_000, 2_000_000),
+    }
+
+
+def test_train_options_win_over_the_preset() -> None:
+    import pytest
+
+    from pipeline.settings import parse_train_options, preset_settings
+
+    s = preset_settings("quality", prior_mode="depth", train_options=parse_train_options(["steps=12000"]))
+    assert s.train.steps == 12_000 and s.train.mcmc_cap == 2_000_000 and s.train.prior_mode == "depth"
+    assert s.frames.frame_cap == 200
+    with pytest.raises(ValueError, match="unknown preset"):
+        preset_settings("huge")

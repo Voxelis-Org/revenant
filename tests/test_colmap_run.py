@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import sqlite3
 import tempfile
 from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 
 import numpy as np
@@ -23,6 +25,7 @@ from pipeline.reports import new_step_report
 from pipeline.settings import CameraSettings
 from pipeline.tools import ColmapCli
 from tests.fakes import FakeColmap, Timeout, fake_undistort, synthetic_model
+from tests.strategies import model_from_tracks
 
 
 @pytest.mark.needs_colmap
@@ -117,7 +120,14 @@ def _fail(paths: RunPaths, selection: FrameSelection, colmap: FakeColmap) -> tup
     return info.value, data
 
 
-FULL = ["feature_extractor", "sequential_matcher", "view_graph_calibrator", "global_mapper", "image_undistorter"]
+FULL = [
+    "feature_extractor",
+    "sequential_matcher",
+    "sequential_matcher",
+    "view_graph_calibrator",
+    "global_mapper",
+    "image_undistorter",
+]
 
 
 # --- Property 10 (task 10.3) ------------------------------------------------------------------
@@ -163,7 +173,20 @@ def test_exact_command_lines_on_success(tmp_path: Path) -> None:
             ("ImageReader.camera_model", "OPENCV"),
             ("FeatureExtraction.use_gpu", "0"),
         ],
-        [("database_path", db), ("SequentialMatching.overlap", "15"), ("FeatureMatching.use_gpu", "0")],
+        [
+            ("database_path", db),
+            ("SequentialMatching.overlap", "1"),
+            ("SequentialMatching.quadratic_overlap", "0"),
+            ("SequentialMatching.loop_detection", "0"),
+            ("FeatureMatching.use_gpu", "0"),
+        ],
+        [
+            ("database_path", db),
+            ("SequentialMatching.overlap", "10"),
+            ("SequentialMatching.quadratic_overlap", "1"),
+            ("SequentialMatching.loop_detection", "0"),
+            ("FeatureMatching.use_gpu", "0"),
+        ],
         [("database_path", db)],
         [("database_path", db), ("image_path", f"{root}/frames"), ("output_path", f"{root}/colmap/sparse")],
         [
@@ -175,17 +198,78 @@ def test_exact_command_lines_on_success(tmp_path: Path) -> None:
     ]
     assert summary.mapper_used == "global_mapper" and summary.placed == N_FRAMES
     logs = sorted(p.name for p in paths.colmap_logs.iterdir())
-    assert logs == sorted(f"{c}.log" for c in FULL)
+    assert logs == sorted([*(f"{c}.log" for c in set(FULL)), "sequential_matcher-far.log"])
     data = json.loads(paths.step_report("cameras").read_text())
     assert [c["command"] for c in data["commands"]] == FULL
     assert data["counts"]["fallback"] is None
 
 
+@pytest.mark.parametrize(("second_kept", "use_second"), [(40, True), (20, False)])
+def test_focal_second_pass_keeps_the_best_connected_model(tmp_path: Path, second_kept: int, use_second: bool) -> None:
+    paths, selection = _setup(tmp_path, n=40)
+    original = np.array([36, 36, 16, 12, 0.1, 0, 0, 0], dtype="<f8")
+
+    def extract(options: dict, _log: Path) -> int:
+        with closing(sqlite3.connect(options["database_path"])) as db, db:
+            db.execute(
+                "CREATE TABLE cameras (camera_id INTEGER, model INTEGER, params BLOB, prior_focal_length INTEGER)"
+            )
+            db.execute("INSERT INTO cameras VALUES (1, 4, ?, 0)", (original.tobytes(),))
+        return 0
+
+    def calibrate(options: dict, _log: Path) -> int:
+        database = Path(options["database_path"])
+        assert database != paths.database
+        with closing(sqlite3.connect(database)) as db, db:
+            blob, trusted = db.execute("SELECT params, prior_focal_length FROM cameras").fetchone()
+            if database.name == "focal.db":
+                assert trusted == 1
+                np.testing.assert_allclose(np.frombuffer(blob, dtype="<f8"), [25.6, 25.6, 16, 12, 0, 0, 0, 0])
+            else:
+                # Calibration mutates its copy. The seeded pass must still read the pre-calibration database.
+                db.execute("UPDATE cameras SET params = ?", (np.zeros(8, dtype="<f8").tobytes(),))
+        return 0
+
+    def map_views(options: dict) -> list[ColmapModel]:
+        second = Path(options["database_path"]).name == "focal.db"
+        if not second:
+            return [synthetic_model(selection.names[:34], W, H)]
+        # Both second-pass candidates place every frame. One has two disjoint groups.
+        tracks = [list(range(second_kept))] * 40
+        if second_kept < len(selection.names):
+            tracks += [list(range(second_kept, len(selection.names)))] * 40
+        model = model_from_tracks(list(range(1, 41)), tracks, unlinked=[0] * 40, with_frames=True, seed=2)
+        model.images.names = list(selection.names)
+        model.cameras.widths[:] = W
+        model.cameras.heights[:] = H
+        return [model]
+
+    colmap = FakeColmap(
+        script={"feature_extractor": extract, "view_graph_calibrator": calibrate},
+        models={"global_mapper": map_views},
+    )
+    summary = _solve(paths, selection, colmap)
+    assert summary.kept == (40 if use_second else 34)
+    data = json.loads(paths.step_report("cameras").read_text())
+    assert data["counts"]["focal_second_pass"] == {
+        "first_kept": 34,
+        "second_kept": second_kept,
+        "seed_focal_px": [25.6, 25.6],
+        "used": use_second,
+        **(
+            {}
+            if use_second
+            else {"reason": "the second model would keep fewer connected frames or place too few frames"}
+        ),
+    }
+    assert (paths.colmap_logs / "global_mapper-focal.log").is_file()
+
+
 @pytest.mark.parametrize(
     ("script", "commands", "failed"),
     [
-        ({"view_graph_calibrator": 1}, FULL[:3] + ["mapper", "image_undistorter"], "view_graph_calibrator"),
-        ({"global_mapper": 2}, FULL[:4] + ["mapper", "image_undistorter"], "global_mapper"),
+        ({"view_graph_calibrator": 1}, FULL[:4] + ["mapper", "image_undistorter"], "view_graph_calibrator"),
+        ({"global_mapper": 2}, FULL[:5] + ["mapper", "image_undistorter"], "global_mapper"),
     ],
 )
 def test_calibrator_or_mapper_failure_runs_the_fallback_once(
@@ -206,7 +290,7 @@ def test_an_empty_global_model_triggers_the_fallback(tmp_path: Path) -> None:
     paths, selection = _setup(tmp_path)
     colmap = FakeColmap(models={"global_mapper": [], "mapper": _mapper_models})
     summary = _solve(paths, selection, colmap)
-    assert colmap.commands == FULL[:4] + ["mapper", "image_undistorter"]
+    assert colmap.commands == FULL[:5] + ["mapper", "image_undistorter"]
     assert summary.mapper_used == "mapper"
     data = json.loads(paths.step_report("cameras").read_text())
     assert data["counts"]["fallback"] == {"failed_command": "global_mapper", "exit_code": 0}
@@ -218,8 +302,8 @@ def test_both_mappers_failing(tmp_path: Path) -> None:
     colmap = FakeColmap(script={"global_mapper": 1, "mapper": 1})
     err, data = _fail(paths, selection, colmap)
     assert err.description == "COLMAP could not place the frames"
-    assert colmap.commands == FULL[:4] + ["mapper"]
-    assert [c["exit_code"] for c in data["commands"]] == [0, 0, 0, 1, 1]
+    assert colmap.commands == FULL[:5] + ["mapper"]
+    assert [c["exit_code"] for c in data["commands"]] == [0, 0, 0, 0, 1, 1]
 
 
 @pytest.mark.parametrize(
@@ -227,9 +311,9 @@ def test_both_mappers_failing(tmp_path: Path) -> None:
     [
         ({"feature_extractor": Timeout()}, FULL[:1]),
         ({"sequential_matcher": Timeout()}, FULL[:2]),
-        ({"view_graph_calibrator": Timeout()}, FULL[:3]),
-        ({"global_mapper": Timeout()}, FULL[:4]),
-        ({"global_mapper": 1, "mapper": Timeout()}, FULL[:4] + ["mapper"]),
+        ({"view_graph_calibrator": Timeout()}, FULL[:4]),
+        ({"global_mapper": Timeout()}, FULL[:5]),
+        ({"global_mapper": 1, "mapper": Timeout()}, FULL[:5] + ["mapper"]),
         ({"image_undistorter": Timeout()}, FULL),
     ],
 )
@@ -385,8 +469,64 @@ def test_a_failed_solve_check_after_global_mapper_tries_the_mapper(tmp_path: Pat
 
     colmap = FakeColmap(models={"global_mapper": few, "mapper": _mapper_models})
     summary = _solve(paths, selection, colmap)
-    assert colmap.commands == FULL[:4] + ["mapper", "image_undistorter"]
+    assert colmap.commands == FULL[:5] + ["mapper", "image_undistorter"]
     assert summary.mapper_used == "mapper" and summary.kept == N_FRAMES
     data = json.loads(paths.step_report("cameras").read_text())
-    assert data["counts"]["fallback"] == {"failed_check": "solve_check", "kept": 10}
+    # 10 of 20 is under retry_kept_share, so the retry runs the mapper before the Solve_Check.
+    assert data["counts"]["fallback"] == {"failed_check": "partial_solve", "kept": 10}
+    assert data["counts"]["retry"] == {
+        "global_mapper_kept": 10,
+        "selected": N_FRAMES,
+        "mapper_kept": N_FRAMES,
+        "used": "mapper",
+    }
     assert data["status"] == "success"
+
+
+def _first(n: int) -> Callable[[dict[str, str]], list[ColmapModel]]:
+    def models(options: dict[str, str]) -> list[ColmapModel]:
+        return [synthetic_model(sorted(p.name for p in Path(options["image_path"]).iterdir())[:n], W, H)]
+
+    return models
+
+
+def test_a_partial_global_solve_that_passes_still_tries_the_mapper(tmp_path: Path) -> None:
+    # 28 of 40 passes the Solve_Check (>= 50 %) but is under 80 %: the mapper keeps all 40.
+    paths, selection = _setup(tmp_path, 40)
+    colmap = FakeColmap(models={"global_mapper": _first(28), "mapper": _mapper_models})
+    summary = _solve(paths, selection, colmap)
+    assert colmap.commands == FULL[:5] + ["mapper", "image_undistorter"]
+    assert summary.mapper_used == "mapper" and summary.kept == 40
+    assert len(list(paths.frames.iterdir())) == 40  # nothing was dropped by the first solve
+    retry = json.loads(paths.step_report("cameras").read_text())["counts"]["retry"]
+    assert retry == {"global_mapper_kept": 28, "selected": 40, "mapper_kept": 40, "used": "mapper"}
+
+
+@pytest.mark.parametrize("mapper", [24, None])
+def test_the_global_solve_stays_when_the_mapper_is_not_better(tmp_path: Path, mapper: int | None) -> None:
+    paths, selection = _setup(tmp_path, 40)
+    if mapper is None:  # the mapper fails outright
+        colmap = FakeColmap(script={"mapper": 1}, models={"global_mapper": _first(28)})
+    else:
+        colmap = FakeColmap(models={"global_mapper": _first(28), "mapper": _first(mapper)})
+    summary = _solve(paths, selection, colmap)
+    assert summary.mapper_used == "global_mapper" and summary.kept == 28
+    counts = json.loads(paths.step_report("cameras").read_text())["counts"]
+    assert counts["retry"] == {"global_mapper_kept": 28, "selected": 40, "mapper_kept": mapper, "used": "global_mapper"}
+    assert counts["mapper_used"] == "global_mapper" and counts["fallback"] is None
+
+
+def test_a_failed_check_after_a_worse_retry_does_not_run_the_mapper_again(tmp_path: Path) -> None:
+    paths, selection = _setup(tmp_path, 40)
+    colmap = FakeColmap(models={"global_mapper": _first(15), "mapper": _first(10)})
+    with pytest.raises(StageError):
+        _solve(paths, selection, colmap)
+    assert colmap.commands.count("mapper") == 1
+
+
+def test_a_full_global_solve_does_not_run_the_mapper(tmp_path: Path) -> None:
+    paths, selection = _setup(tmp_path, 40)
+    colmap = FakeColmap(models={"global_mapper": _first(34)})  # 85 %: no retry
+    summary = _solve(paths, selection, colmap)
+    assert colmap.commands == FULL and summary.kept == 34
+    assert "retry" not in json.loads(paths.step_report("cameras").read_text())["counts"]

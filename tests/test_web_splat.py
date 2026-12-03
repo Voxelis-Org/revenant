@@ -11,7 +11,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 from hypothesis.extra import numpy as hnp
 
-from pipeline.diff import ADDED, REMOVED, SAME, SH_C0, UNFILMED, sigmoid
+from pipeline.diff import ADDED, APPEARANCE, REMOVED, SAME, SH_C0, UNFILMED, sigmoid
 from pipeline.splat_ply import GaussianArrays
 from pipeline.web_splat import (
     ROW_BYTES,
@@ -226,11 +226,11 @@ def test_decode_refuses_a_partial_row() -> None:
 
 
 def test_diff_keep_mask_reads_the_change_column() -> None:
-    labels = [SAME, ADDED, REMOVED, UNFILMED, SAME]
+    labels = [SAME, ADDED, REMOVED, UNFILMED, SAME, APPEARANCE]
     g = _concat([_one() for _ in labels], change=labels)
-    assert diff_keep_mask(g).tolist() == [False, True, True, True, False]
-    assert diff_keep_mask(g, (REMOVED,)).tolist() == [False, False, True, False, False]
-    assert WebSplatSettings().keep_labels == (ADDED, REMOVED, UNFILMED)
+    assert diff_keep_mask(g).tolist() == [False, True, True, True, False, True]
+    assert diff_keep_mask(g, (REMOVED,)).tolist() == [False, False, True, False, False, False]
+    assert WebSplatSettings().keep_labels == (ADDED, REMOVED, APPEARANCE, UNFILMED)
 
 
 def test_diff_keep_mask_needs_the_change_column() -> None:

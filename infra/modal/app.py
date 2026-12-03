@@ -30,9 +30,18 @@ from infra.modal.pins import (  # noqa: E402
     BASE_IMAGE,
     BASE_IMAGE_DIGEST,
     BUILD_ENV,
+    CAMERAS_APT_PACKAGES,
+    CAMERAS_BASE_IMAGE,
+    COLMAP_CMAKE_FLAGS,
+    COLMAP_COMMIT_PREFIX,
+    COLMAP_TAG,
     GSPLAT_SDIST_SHA256,
     GSPLAT_VERSION,
+    NODE_SHA256,
+    NODE_VERSION,
     PYTHON,
+    SPLAT_TRANSFORM_DIR,
+    SPLAT_TRANSFORM_VERSION,
     TRAIN_REQUIREMENTS,
     VOLUME_MOUNT,
     VOLUME_NAME,
@@ -65,24 +74,51 @@ train_base_image = (
 )
 train_image = train_base_image.add_local_python_source("pipeline", "infra")
 
-# Clean and check need numpy, scipy and Pillow only: a small CPU image, versions as in pyproject.toml.
+# Clean and check need numpy, scipy and Pillow: a small CPU image, versions as in pyproject.toml.
+# Node and splat-transform (pins.NODE_*, SPLAT_TRANSFORM_*) make the SOG viewing copy after
+# cleaning (T19); the build fails if either does not report its pinned version, never a job.
+_NODE_DIR = f"/opt/node-v{NODE_VERSION}-linux-x64"
 post_image = (
     modal.Image.debian_slim(python_version=PYTHON)
+    .apt_install("curl", "ca-certificates", "xz-utils")
+    .run_commands(
+        f"curl -fsSL -o /tmp/node.tar.xz https://nodejs.org/dist/v{NODE_VERSION}/node-v{NODE_VERSION}-linux-x64.tar.xz",
+        f"echo '{NODE_SHA256}  /tmp/node.tar.xz' | sha256sum -c -",
+        "tar -xJf /tmp/node.tar.xz -C /opt && rm /tmp/node.tar.xz",
+        f"ln -s {_NODE_DIR}/bin/node /usr/local/bin/node && ln -s {_NODE_DIR}/bin/npm /usr/local/bin/npm",
+        f'test "$(node --version)" = v{NODE_VERSION}',
+    )
+    .add_local_dir(str(_REPO / SPLAT_TRANSFORM_DIR), "/opt/splat-transform", copy=True)
+    .run_commands(
+        "cd /opt/splat-transform && npm ci --ignore-scripts --no-audit --no-fund",
+        # splat-transform prints its version on stderr
+        "/opt/splat-transform/node_modules/.bin/splat-transform --version 2>&1"
+        f" | grep -F 'v{SPLAT_TRANSFORM_VERSION} '",
+    )
     .pip_install("numpy==2.2.6", "scipy==1.15.3", "pillow==12.3.0")
     .add_local_python_source("pipeline", "infra")
 )
 
-# Frames, cameras and registration: ffmpeg and COLMAP 4.2.1 (CPU build, same version as the Mac's
-# Homebrew COLMAP) from conda-forge, pinned to the build looked up on 2026-11-20 at
-# https://api.anaconda.org/package/conda-forge/colmap/files (linux-64, cpu_gpl_h68f24ef_409). The
-# cpu_lgpl_hedcd52a_9 build died with "Illegal instruction" in the image builder; this build ran
-# `colmap -h` fine in Modal containers (AVX2, no AVX-512) on 2026-11-20. COLMAP is not run at build
-# time: the pipeline checks its version before every solve.
+# Frames, cameras and registration: ffmpeg and COLMAP 4.2.1 built from source (pins.COLMAP_*).
+# The conda-forge build failed its version check on some Modal CPU workers (2026-12-01); a portable
+# source build (no -march=native) ran on all of them. The build fails if `colmap -h` does not
+# report the pinned tag and commit, never a job.
 cameras_image = (
-    modal.Image.micromamba(python_version=PYTHON)
-    .micromamba_install("colmap=4.2.1=cpu_gpl_h68f24ef_409", "ffmpeg=9.0.2", "pip=25.3", channels=["conda-forge"])
+    modal.Image.from_registry(CAMERAS_BASE_IMAGE, add_python=PYTHON)
+    .apt_install(*CAMERAS_APT_PACKAGES)
+    .run_commands(
+        "mkdir -p /usr/include/opencv4",  # Ubuntu's OpenImageIO CMake config names it; COLMAP needs no OpenCV
+        "for lib in libblas.so.3 liblapack.so.3 libopenblas.so.0; do "
+        'update-alternatives --set "$lib-x86_64-linux-gnu" "/usr/lib/x86_64-linux-gnu/openblas-openmp/$lib"; done',
+        f"git clone --depth 1 --branch {COLMAP_TAG} https://github.com/colmap/colmap.git /tmp/colmap",
+        f'test "$(git -C /tmp/colmap rev-parse --short=7 HEAD)" = {COLMAP_COMMIT_PREFIX}',
+        "cmake -S /tmp/colmap -B /tmp/colmap/build -GNinja " + " ".join(COLMAP_CMAKE_FLAGS),
+        'cmake --build /tmp/colmap/build --parallel "$(nproc)" --target install',
+        "ldconfig && rm -rf /tmp/colmap",
+        f"colmap -h | head -1 | grep -F 'COLMAP {COLMAP_TAG} (Commit {COLMAP_COMMIT_PREFIX}'",
+        "ffmpeg -version | head -1",
+    )
     .pip_install("numpy==2.2.6", "scipy==1.15.3", "pillow==12.3.0")
-    .run_commands("ffmpeg -version | head -1")
     .add_local_python_source("pipeline", "infra")
 )
 
@@ -159,12 +195,13 @@ def _copy_tree(src: Path, dst: Path, skip: tuple[str, ...] = ()) -> None:
 
 
 @app.function(image=cameras_image, volumes={VOLUME_MOUNT: runs_volume}, timeout=3600, retries=0, cpu=8.0, memory=16384)
-def cameras_step(commit_name: str, job_id: str, video_name: str) -> dict:
+def cameras_step(commit_name: str, job_id: str, video_name: str, frame_cap: int | None = None) -> dict:
     """Probe, frames and cameras (`run_commit --until cameras`) for the video uploaded to
-    runs/<commit>/<job>/video/<name>. Works on local disk, then copies the Run_Folder (without
+    runs/<commit>/<job>/video/<name>, keeping at most `frame_cap` frames (`--preset`; the
+    FrameSettings default when None). Works on local disk, then copies the Run_Folder (without
     the COLMAP database) to runs/<commit>/<job>/outputs/<commit>/. Returns the run outcome."""
     from pipeline.run import RunRequest, run_commit
-    from pipeline.settings import Settings
+    from pipeline.settings import FrameSettings, Settings
     from pipeline.tools import ColmapCli, FfmpegDecoder, FfprobeTool, SubprocessChildRunner, Tools
 
     if not _SAFE_NAME.fullmatch(video_name):
@@ -182,7 +219,8 @@ def cameras_step(commit_name: str, job_id: str, video_name: str) -> dict:
 
     tools = Tools(FfprobeTool(), FfmpegDecoder(), ColmapCli(), no_modal, SubprocessChildRunner())
     req = RunRequest(video=video, video_arg=video_name, commit_name=commit_name, until="cameras")
-    outcome = run_commit(req, outputs_root=work / "outputs", tools=tools, settings=Settings(), env={})
+    frames = FrameSettings() if frame_cap is None else FrameSettings(frame_cap=int(frame_cap))
+    outcome = run_commit(req, outputs_root=work / "outputs", tools=tools, settings=Settings(frames=frames), env={})
     out_dir = job_dir / "outputs" / commit_name
     shutil.rmtree(out_dir, ignore_errors=True)
     _copy_tree(work / "outputs" / commit_name, out_dir, skip=("colmap/database.db",))
@@ -305,16 +343,39 @@ def clean_placed(newer: str, job_id: str) -> dict:
     cpu=8.0,
     memory=32768,
 )
-def diff_step(older: str, older_run: str, newer: str, job_id: str) -> dict:
+def diff_step(older: str, older_run: str, newer: str, job_id: str, *, repeat_before: dict | None = None) -> dict:
     """Diff of the older commit's clean.ply and the placed newer splat (placed/clean.ply), both
     in the older frame; writes diff.json, and diff.ply, newer_aligned.ply and older_shown.ply
     into the job folder."""
     from infra.reconstruction import compare
+    from pipeline.paths import diff_job_id
 
     vol = Path(VOLUME_MOUNT)
     old_dir = vol / volume_run_dir(older, older_run)
     job_dir = vol / volume_run_dir(newer, job_id)
     runs_volume.reload()
-    result = compare(old_dir, job_dir / "placed", job_dir)
+    repeat = None
+    if repeat_before is not None:
+        ref = vol / volume_run_dir(repeat_before["commit"], diff_job_id(older))
+        registration = json.loads((ref / "registration.json").read_text())
+        if not registration.get("ok") or any(
+            registration.get(key) != repeat_before[key] for key in ("matrix", "joint_to_older")
+        ):
+            raise ValueError("The cached Modal repeat placement changed. Align the repeat capture again.")
+        repeat = ref / "placed"
+    result = compare(old_dir, job_dir / "placed", job_dir, repeat_before=repeat)
     runs_volume.commit()
     return result
+
+
+@app.function(image=post_image, volumes={VOLUME_MOUNT: runs_volume}, timeout=1800, retries=0, cpu=4.0, memory=16384)
+def diff_view_copies(newer: str, job_id: str) -> dict:
+    """SOG viewing copies (pipeline/splat_view.py, T19) of the diff's diff.ply, newer_aligned.ply
+    and older_shown.ply in the job folder, next to them; {name: report}. Best effort."""
+    from pipeline.splat_view import view_copies
+
+    job_dir = Path(VOLUME_MOUNT) / volume_run_dir(newer, job_id)
+    runs_volume.reload()
+    out = view_copies(job_dir, ("diff.ply", "newer_aligned.ply", "older_shown.ply"))
+    runs_volume.commit()
+    return out

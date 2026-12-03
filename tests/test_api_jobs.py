@@ -11,6 +11,7 @@ import json
 import os
 import sys
 import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -244,6 +245,7 @@ def test_commit_job_lifecycle_on_disk(tmp_path: Path) -> None:
         "then_diff": None,
         "parent": None,
         "followup": None,
+        "repeat": None,
     }
     assert on_disk(tmp_path, job["id"]) == job == q.get(job["id"])
 
@@ -616,3 +618,109 @@ def test_subprocess_launcher_logs_both_streams_and_returns_the_exit_code(
     assert code == 4
     text = log.read_text()
     assert "out hello ['x', 'y']" in text and "err" in text
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX SIGTERM")
+def test_shutdown_interrupts_the_active_cli_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ready = tmp_path / "child-ready"
+    script = """
+import sys
+import threading
+from pathlib import Path
+import pipeline.cli as cli
+
+def run_fake_job(args):
+    try:
+        Path(sys.argv[1]).touch()
+        threading.Event().wait(10)
+    finally:
+        print("child cleanup finished", flush=True)
+    return 0
+
+cli._dispatch = run_fake_job
+sys.exit(cli.main(["commit", "dummy.mp4", "--name", "b"]))
+"""
+    monkeypatch.setattr(SubprocessLauncher, "command", lambda self, args: [sys.executable, "-c", script, str(ready)])
+    q = JobQueue(tmp_path, SubprocessLauncher(), approved=True, env={})
+    first = q.submit_commit("b", video(tmp_path))
+    second = q.submit_diff("a", "b")
+    q.start()
+    try:
+        deadline = time.monotonic() + WAIT
+        while not ready.is_file() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert ready.is_file()
+    finally:
+        assert q.stop(timeout=WAIT, interrupt_running=True)
+
+    stopped = on_disk(tmp_path, first["id"])
+    assert stopped["exit_code"] == 130 and stopped["state"] == "failed"
+    assert "child cleanup finished" in q.log_tail(first["id"])
+    assert q.get(second["id"])["state"] == "queued" and q.run_next() is None
+
+
+def test_interruption_prevents_a_late_launch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    launcher = SubprocessLauncher()
+    monkeypatch.setattr(launcher, "command", lambda args: pytest.fail("the subprocess would start"))
+    launcher.interrupt()
+    log = tmp_path / "job.log"
+    assert launcher.launch(["diff", "a", "b"], {}, log, tmp_path) == 130
+    assert log.read_text().strip() == STOPPED_ERROR
+
+
+# --- repeat captures ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_a_repeat_diff_records_its_repeat_and_passes_it_to_the_cli(tmp_path: Path, local: bool) -> None:
+    q, launcher = make_queue(tmp_path, local=local)
+    job = q.submit_diff("a", "b", repeat="r")
+    backend = ["--local"] if local else []
+    assert job["repeat"] == "r" and on_disk(tmp_path, job["id"])["repeat"] == "r"
+    assert job["args"] == ["diff", "a", "b", "--views", "3", *backend, "--repeat-before", "r"]
+    plain = q.submit_diff("b", "c")
+    assert plain["repeat"] is None and "--repeat-before" not in plain["args"]
+    q.run_next()
+    assert launcher.calls[0].args == job["args"]
+
+
+def test_a_repeat_diff_keeps_the_pair_and_spend_rules(tmp_path: Path) -> None:
+    q, _ = make_queue(tmp_path, max_jobs=2)
+    q.submit_diff("a", "b")
+    with pytest.raises(Conflict):
+        q.submit_diff("a", "b", repeat="r")  # the pair already has a queued job
+    q.submit_diff("b", "c", repeat="r")
+    with pytest.raises(JobLimit):
+        q.submit_diff("c", "d", repeat="r")
+    refused, _ = make_queue(tmp_path / "other", approved=False)
+    with pytest.raises(SpendRefused):
+        refused.submit_diff("a", "b", repeat="r")
+
+
+def test_a_repeat_diff_waits_for_an_active_alignment_of_its_repeat(tmp_path: Path) -> None:
+    q, _ = make_queue(tmp_path)
+    align = q.submit_diff("a", "r")
+    with pytest.raises(Conflict, match="repeat alignment a -> r") as info:
+        q.submit_diff("a", "b", repeat="r")
+    assert align["id"] in info.value.message
+    q.run_next()
+    assert q.submit_diff("a", "b", repeat="r")["state"] == "queued"
+
+
+@pytest.mark.parametrize("repeat", ["a", "b", "R", "x__y", 3])
+def test_a_bad_repeat_is_refused(tmp_path: Path, repeat: object) -> None:
+    q, _ = make_queue(tmp_path)
+    with pytest.raises(BadRequest):
+        q.submit_diff("a", "b", repeat=repeat)  # type: ignore[arg-type]
+    assert q.jobs_left() == 5
+
+
+def test_records_written_before_repeat_support_load_with_no_repeat(tmp_path: Path) -> None:
+    q, _ = make_queue(tmp_path)
+    job = q.submit_diff("a", "b")
+    path = tmp_path / "_jobs" / f"{job['id']}.json"
+    old = json.loads(path.read_text())
+    del old["repeat"]
+    path.write_text(json.dumps(old))
+    again, _ = make_queue(tmp_path)
+    assert again.get(job["id"])["repeat"] is None

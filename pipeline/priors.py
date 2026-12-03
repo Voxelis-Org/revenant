@@ -42,6 +42,21 @@ def pixel_rays(k: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
     return np.stack(((x + 0.5 - k[0, 2]) / k[0, 0], (y + 0.5 - k[1, 2]) / k[1, 1], np.ones_like(x)), axis=-1)
 
 
+def camera_facing_normals(normal: np.ndarray, k: np.ndarray) -> np.ndarray:
+    """(H, W, 3) unit camera-space normals turned to face the camera (n . ray < 0), 0 where the
+    normal is missing; `k` is the prior map's own PINHOLE matrix. Whatever sign the depth model
+    uses, the trainer compares like with like (its rendered normals face the camera too). Pure."""
+    n = np.asarray(normal, dtype=np.float64)
+    h, w = n.shape[:2]
+    y, x = np.mgrid[0:h, 0:w].astype(np.float64)
+    rays = pixel_rays(np.asarray(k, dtype=np.float64), x, y)
+    length = np.linalg.norm(n, axis=-1, keepdims=True)
+    ok = np.isfinite(n).all(axis=-1, keepdims=True) & (length > 1e-6)
+    unit = np.where(ok, n / np.where(ok, length, 1.0), 0.0)
+    flip = (unit * rays).sum(axis=-1, keepdims=True) > 0
+    return np.where(flip, -unit, unit).astype(np.float32)
+
+
 def observed_depths(
     model: ColmapModel, scene: TrainingScene, index: int, k: np.ndarray, shape: tuple[int, int]
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:

@@ -175,6 +175,11 @@ const emptyList = (text) => h("p", { class: "empty-list" }, text);
 const section = (title, ...body) => h("section", { class: "block" }, h("h2", {}, title), body);
 
 function diffTitle(d) {
+  const repeat = d.repeat_before ? ` (checked against repeat capture ${d.repeat_before})` : "";
+  return diffTitleText(d) + repeat;
+}
+
+function diffTitleText(d) {
   if (d.status !== "diff") return d.reason ? `No diff: ${d.reason}` : "No diff";
   const c = d.counts || {};
   const r = c.region_counts || {};
@@ -673,18 +678,28 @@ function fillSelect(select, names, want) {
 function makeDiffForm(c, current, after, local) {
   const older = h("select", { name: "older" });
   const newer = h("select", { name: "newer" });
+  const repeat = h("select", { name: "repeat_before" });
+  const repeatHint = h("div", { class: "note", "aria-live": "polite" });
   const button = h("button", { type: "submit" }, "Start diff");
   const hint = h("p", { class: "note" });
   const msg = h("p", { class: "form-msg", "aria-live": "polite" });
   let busy = false;
   let enough = false;
+  let candidates = []; // [{commit, eligible, code, reason}] from the server, for the chosen pair
+  let candidateKey = null; // what the candidate list was fetched for
+  let fetchSeq = 0;
 
   async function submit(e) {
     e.preventDefault();
     const d = current();
     const o = older.value;
     const n = newer.value;
+    const r = repeat.value;
     if (!o || !n || o === n) return say(msg, "Pick two different commits.", "error");
+    const chosen = r ? candidates.find((x) => x.commit === r) : null;
+    if (r && !(chosen && chosen.eligible)) {
+      return say(msg, chosen ? `${r} cannot be the repeat capture: ${chosen.reason}` : `Check ${r} again before using it as the repeat capture.`, "error");
+    }
     if (d.diffs.some((x) => x.older === o && x.newer === n)) {
       const cost = local ? "" : " This starts another paid Modal run.";
       const again = confirm(`${o} → ${n} already has a diff. Run it again to replace the result?${cost}`);
@@ -697,23 +712,92 @@ function makeDiffForm(c, current, after, local) {
       const refusal = await jobRefusal(c);
       if (!c.alive) return;
       if (refusal) return say(msg, refusal, "error");
-      const job = await sendJSON("POST", "diffs", { older: o, newer: n });
+      const body = r ? { older: o, newer: n, repeat_before: r } : { older: o, newer: n };
+      const job = await sendJSON("POST", "diffs", body);
       if (!c.alive) return;
-      say(msg, ["Diff job queued: ", h("a", { href: href.job(job.id) }, job.id), "."], "done");
+      const checked = r ? `, checked against repeat capture ${r}` : "";
+      say(msg, ["Diff job queued", checked, ": ", h("a", { href: href.job(job.id) }, job.id), "."], "done");
+      candidateKey = null; // a new job can change which captures are eligible
       after();
     } catch (err) {
       if (c.alive && !isAbort(err)) say(msg, errorText(err), "error");
+      if (c.alive && err instanceof ApiError && err.code === "repeat_ineligible") loadCandidates(true);
     } finally {
       busy = false;
       button.disabled = !enough;
     }
   }
 
+  /** The repeat select and its explanation for the current candidate list. */
+  function showCandidates(loading = false) {
+    const want = repeat.value;
+    const options = [h("option", { value: "" }, "None (compare the two captures only)")];
+    for (const x of candidates) {
+      const label = x.eligible ? x.commit : `${x.commit} (not eligible)`;
+      options.push(h("option", { value: x.commit, disabled: !x.eligible }, label));
+    }
+    repeat.replaceChildren(...options);
+    repeat.value = candidates.some((x) => x.eligible && x.commit === want) ? want : "";
+    repeat.disabled = !enough || !candidates.some((x) => x.eligible);
+    const ineligible = candidates.filter((x) => !x.eligible);
+    let lead;
+    if (loading) lead = "Checking which commits can serve as a repeat capture…";
+    else if (!enough) lead = "";
+    else if (!candidates.length) lead = "A repeat capture is a third completed commit, filmed again in the older state.";
+    else if (repeat.value) {
+      lead =
+        `Candidates that ${repeat.value} saw evidence against are dropped. Places it never observed keep ` +
+        "the two-capture result. It cannot find missed changes, and changed-appearance regions are not checked.";
+    } else if (ineligible.length === candidates.length) lead = "No commit in this place can serve as a repeat capture yet:";
+    else lead = "Optional: a third capture of the older state can veto false removals and additions.";
+    const reasons = !loading && enough && !repeat.value && ineligible.length
+      ? h("ul", { class: "reasons" }, ineligible.map((x) => h("li", {}, h("code", {}, x.commit), ": ", x.reason)))
+      : "";
+    fill(repeatHint, lead && h("p", {}, lead), reasons);
+  }
+
+  async function loadCandidates(force = false) {
+    const d = current();
+    const o = older.value;
+    const n = newer.value;
+    if (!enough || !o || !n || o === n) {
+      candidates = [];
+      candidateKey = null;
+      return showCandidates();
+    }
+    const diffs = d.diffs.map((x) => `${x.older}>${x.newer}:${x.status}`).join(",");
+    const commits = d.commits.map((x) => `${x.name}:${x.status}:${x.run_id || ""}`).join(",");
+    const key = `${o}\n${n}\n${commits}\n${diffs}`;
+    if (!force && key === candidateKey) return;
+    candidateKey = key;
+    const seq = ++fetchSeq;
+    showCandidates(true);
+    try {
+      const path = `diffs/${seg(o)}/${seg(n)}/repeat-candidates?place=${encodeURIComponent(d.place)}`;
+      const answer = await get(c, path);
+      if (!c.alive || seq !== fetchSeq) return;
+      candidates = Array.isArray(answer.candidates) ? answer.candidates : [];
+      showCandidates();
+    } catch (err) {
+      if (!c.alive || isAbort(err) || seq !== fetchSeq) return;
+      candidates = [];
+      candidateKey = null;
+      showCandidates();
+      fill(repeatHint, h("p", { class: "error" }, `Could not check repeat captures: ${errorText(err)}`));
+    }
+  }
+
+  older.addEventListener("change", () => loadCandidates());
+  newer.addEventListener("change", () => loadCandidates());
+  repeat.addEventListener("change", () => showCandidates());
+
   const el = h(
     "form",
     { class: "form", novalidate: true, onsubmit: submit },
     h("h2", {}, "Diff two commits"),
     h("div", { class: "pair" }, h("label", { class: "field" }, "Older", older), h("label", { class: "field" }, "Newer", newer)),
+    h("label", { class: "field" }, "Repeat capture of the older state (optional)", repeat),
+    repeatHint,
     hint,
     button,
     msg,
@@ -730,6 +814,7 @@ function makeDiffForm(c, current, after, local) {
     hint.textContent = enough
       ? (local ? "Aligns and compares the two captures on this computer." : "Aligns and compares the two captures on Modal. This is a paid job.")
       : "Needs two completed commits in this place.";
+    loadCandidates();
   }
 
   return { el, update };
@@ -862,7 +947,7 @@ function makeAddForm(c, placeName, current, after, local) {
 // --- /jobs and /j/<id> ----------------------------------------------------------------------------
 
 function jobTarget(j) {
-  if (j.kind === "diff") return `diff ${j.older ?? "?"} → ${j.newer ?? "?"}`;
+  if (j.kind === "diff") return `diff ${j.older ?? "?"} → ${j.newer ?? "?"}${j.repeat ? ` (repeat ${j.repeat})` : ""}`;
   return `commit ${j.commit ?? "?"}`;
 }
 
@@ -981,6 +1066,7 @@ function jobDetail(j, followUp) {
     ["Finished", when(j.finished_at)],
     j.started_at && [j.finished_at ? "Took" : "Running for", duration(took)],
     j.exit_code != null && ["Exit code", String(j.exit_code)],
+    j.repeat && ["Repeat", ["checked against ", commitLink(j.repeat)]],
     j.then_diff && ["Then", ["diff against ", commitLink(j.then_diff)]],
     j.parent && ["Started by", h("a", { href: href.job(j.parent) }, h("code", {}, j.parent))],
     followUp && ["Follow-up", [h("a", { href: href.job(followUp.id) }, h("code", {}, followUp.id)), " ", badge(followUp.state)]],

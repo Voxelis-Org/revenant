@@ -147,6 +147,26 @@ def test_desk_summary_and_stat() -> None:
     assert "\x1b[31m" in coloured and "\x1b[32m" in coloured
 
 
+def test_changed_appearance_regions_are_summarised() -> None:
+    report = {**DESK, "counts": {**DESK["counts"], "appearance": 2100}}
+    report["counts"]["region_counts"] = {"added": 1, "removed": 3, "appearance": 1}
+    report["counts"]["regions"] = [
+        *DESK["counts"]["regions"],
+        {"kind": "appearance", "gaussians": 2100, "centre": [0, 0, 0], "size": [0.5, 0.5, 0.1]},
+    ]
+    s = history.change_summary(report)
+    assert s["counts"]["appearance"] == 2100 and s["counts"]["region_counts"]["appearance"] == 1
+    assert s["headline"].startswith("3 removed regions, 1 added region, 1 region of changed appearance;")
+    assert [g["kind"] for g in s["regions"]][-1] == "appearance"
+    text = history.format_summary(s)
+    assert " region 5  colour  | 2,100 ~" in text
+    assert "2,100 changed appearance(~)" in text
+    # a report from before the colour check reads as before
+    old = history.change_summary(DESK)
+    assert old["counts"]["appearance"] is None and "appearance" not in old["headline"]
+    assert "appearance" not in history.format_summary(old)
+
+
 def test_no_diff_keeps_both_commits_and_lists_no_region() -> None:
     s = history.change_summary({**DESK, "status": "no_diff", "reason": "too few shared points (12)"})
     assert s["regions"] == []
@@ -455,3 +475,55 @@ def test_property_7_cautions_are_deterministic_hints_about_real_regions(
         assert all(c.startswith(f"Region {g['n']} ") for c in g["cautions"])
     pairs = {(g["n"], int(a or b)) for g in s["regions"] for c in g["cautions"] for a, b in _PAIR.findall(c)}
     assert pairs == {(b, a) for a, b in pairs}  # an overlap hint on a names r exactly when r's names a
+
+
+# --- repeat provenance ---------------------------------------------------------------------------
+
+REPEAT = {"commit": "test2-c", "run_id": "run-c", "reg_id": "align-1", "matrix": [], "joint_to_older": []}
+
+
+def test_a_repeat_checked_diff_names_its_repeat_and_its_limits() -> None:
+    counts = {**DESK["counts"], "repeat_rejected": {"removed": 1200, "added": 34}}
+    s = history.change_summary({**DESK, "counts": counts, "repeat_before": REPEAT})
+    assert s["repeat"] == {
+        "commit": "test2-c",
+        "run_id": "run-c",
+        "reg_id": "align-1",
+        "rejected": {"removed": 1200, "added": 34},
+        "limitations": list(history.REPEAT_LIMITS),
+    }
+    assert s["headline"] == history.change_summary(DESK)["headline"]  # the finding is unchanged
+    text = history.format_summary(s)
+    assert "Checked against repeat capture test2-c (run run-c)" in text
+    assert "1,200 removed and 34 added candidate splats" in text
+    assert "never observed" in text and "not confirmed by it" in text and "amber" in text
+
+
+def test_reports_without_repeat_metadata_read_as_before() -> None:
+    s = history.change_summary(DESK)
+    assert s["repeat"] is None
+    assert "repeat" not in history.format_summary(s).lower()
+
+
+@pytest.mark.parametrize("value", [{}, "test2-c", 7, {"commit": 3, "run_id": None}])
+def test_damaged_repeat_metadata_is_read_defensively(value: object) -> None:
+    s = history.change_summary({**DESK, "repeat_before": value})
+    assert s["repeat"] is not None and s["repeat"]["commit"] is None and s["repeat"]["rejected"] is None
+    text = history.format_summary(s)
+    assert "Checked against repeat capture ? (run ?)" in text and "does not record how many" in text
+
+
+def test_a_repeat_checked_no_diff_still_shows_its_provenance() -> None:
+    s = history.change_summary({**DESK, "status": "no_diff", "reason": "weak", "repeat_before": REPEAT})
+    text = history.format_summary(s)
+    assert "No diff shown: weak" in text and "repeat capture test2-c" in text
+
+
+def test_place_log_marks_a_repeat_checked_diff(tmp_path: Path) -> None:
+    for c in ("a", "b", "r"):
+        make_commit(tmp_path, c)
+    store.create_place(tmp_path, "desk", ["a", "b"])
+    make_diff(tmp_path, "a", "b", repeat_before={**REPEAT, "commit": "r"})
+    log = history.place_log(tmp_path, "desk")
+    assert log["commits"][0]["diff"]["repeat"]["commit"] == "r"
+    assert "checked against repeat capture r; regions it did not observe" in history.format_log(log)

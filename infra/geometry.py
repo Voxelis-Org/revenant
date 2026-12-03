@@ -69,19 +69,41 @@ def depth_for_scene(root: Path, weights: Path) -> dict:
 
 
 def walls_for_scene(root: Path) -> dict:
+    """The patch search of pipeline/walls.py, then the cross-frame stages of
+    pipeline/walls_crossframe.py. Writes geometry/walls.npz when any frame changed."""
     import dataclasses
 
-    from pipeline.priors import DepthPrior, read_priors, write_priors
-    from pipeline.scene import read_scene
+    from pipeline.colmap_io import read_model
+    from pipeline.priors import DepthPrior, observed_depths, read_priors, resized_intrinsics, write_priors
+    from pipeline.scene import scene_from_model
     from pipeline.settings import WallSettings
     from pipeline.walls import refine_walls
+    from pipeline.walls_crossframe import Frame, cross_frame
 
-    scene = read_scene(root / "scene")
+    model = read_model(root / "scene" / "sparse" / "0")
+    scene = scene_from_model(root / "scene", model)
     priors = read_priors(root / "geometry" / "depth.npz", len(scene.names))
     start = time.monotonic()
     cfg = WallSettings()
     refined, report = refine_walls(scene, priors, cfg)
-    if report["refined_patches"]:
-        write_priors(root / "geometry" / "walls.npz", {i: DepthPrior(p.depth) for i, p in refined.items()})
-    print(f"walls: accepted {report['refined_patches']} patches across {report['refined_frames']} frames", flush=True)
+    result = {i: DepthPrior(p.depth) for i, p in refined.items()}
+    report["changed_frames"] = report["refined_frames"]
+    if cfg.cross_frame:
+        order = {i: n for n, i in enumerate(sorted(range(len(scene.names)), key=scene.names.__getitem__))}
+        frames = {}
+        for i, prior in priors.items():
+            k = resized_intrinsics(scene.K[i], scene.sizes[i], prior.depth.shape)
+            points = observed_depths(model, scene, i, k, prior.depth.shape)
+            frames[i] = Frame(prior, k, scene.world_to_cam[i], order[i], points)
+        trusted = [i for i in priors if refined[i] is not priors[i]]
+        result, cross = cross_frame(frames, {i: p.depth for i, p in refined.items()}, trusted, cfg)
+        report["cross_frame"] = cross
+        report["changed_frames"] = cross["changed_frames"]
+    if report["changed_frames"]:
+        write_priors(root / "geometry" / "walls.npz", result)
+    print(
+        f"walls: accepted {report['refined_patches']} patches across {report['refined_frames']} frames;"
+        f" {report['changed_frames']} frames changed after the cross-frame stages",
+        flush=True,
+    )
     return {**report, "settings": dataclasses.asdict(cfg), "seconds": round(time.monotonic() - start, 2)}
