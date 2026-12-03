@@ -27,6 +27,7 @@ import numpy as np
 
 from api.common import (
     DIFF_FILES,
+    DIFF_VIEW_FILES,
     PLACES_FOLDER,
     UPLOADS_FOLDER,
     VIDEO_EXTENSIONS,
@@ -49,10 +50,22 @@ DIFF_COUNT_FIELDS = ("added", "removed", "unfilmed", "same_share", "region_count
 # Files a client may fetch from a commit folder or a diff folder. ASCII only, no extra segments.
 _IMAGE = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,250}\.(?:jpg|jpeg|png)"
 _COMMIT_FILE = re.compile(
-    rf"splat/clean\.ply|scene/images/{_IMAGE}|frames/{_IMAGE}|reports/(?:{'|'.join(map(re.escape, STEPS))})\.json"
+    rf"splat/clean\.(?:ply|sog)|scene/images/{_IMAGE}|frames/{_IMAGE}"
+    rf"|reports/(?:{'|'.join(map(re.escape, STEPS))})\.json"
 )
 _VIEW_NAME = re.compile(r"[0-9]{1,12}\.png")
-_DIFF_FILE = re.compile(rf"(?:{'|'.join(map(re.escape, DIFF_FILES))})|views/[0-9]{{1,12}}\.png")
+_DIFF_FILE = re.compile(rf"(?:{'|'.join(map(re.escape, DIFF_FILES + DIFF_VIEW_FILES))})|views/[0-9]{{1,12}}\.png")
+
+
+def fresh_view(ply: Path) -> bool:
+    """True when the SOG viewing copy next to `ply` (same stem) is there and not older than it:
+    a copy of an earlier splat is never offered for a new one."""
+    sog = ply.with_suffix(".sog")
+    try:
+        return sog.is_file() and ply.is_file() and sog.stat().st_mtime_ns >= ply.stat().st_mtime_ns
+    except OSError:
+        return False
+
 
 _LOCK = threading.Lock()
 
@@ -131,12 +144,13 @@ def _place_item(m: dict) -> dict:
 def _summary(root: Path, name: str, place: str | None) -> dict:
     folder = Path(root) / name
     report = _read_json(folder / "report.json")
-    out: dict = {"name": name, "place": place, "status": "pending", "has_splat": False}
+    out: dict = {"name": name, "place": place, "status": "pending", "has_splat": False, "has_view": False}
     out.update(dict.fromkeys(SUMMARY_FIELDS))
     if report is not None:
         status = report.get("status")
         out["status"] = status if isinstance(status, str) else "pending"
         out["has_splat"] = (folder / "splat" / "clean.ply").is_file()
+        out["has_view"] = fresh_view(folder / "splat" / "clean.ply")
         out.update({k: report.get(k) for k in SUMMARY_FIELDS})
     return out
 
@@ -161,7 +175,15 @@ def _diff_summary(folder: Path, report: dict, older: str, newer: str) -> dict:
         "seconds": report.get("seconds"),
         "has_ply": (folder / "diff.ply").is_file(),
         "counts": {k: counts.get(k) for k in DIFF_COUNT_FIELDS},
+        "repeat_before": _repeat_name(report),
     }
+
+
+def _repeat_name(report: dict) -> str | None:
+    """The repeat capture a diff was checked against; None for two-capture diffs and old reports."""
+    rb = report.get("repeat_before")
+    name = rb.get("commit") if isinstance(rb, dict) else None
+    return name if isinstance(name, str) and COMMIT_NAME.fullmatch(name) else None
 
 
 def _names_other_pair(report: dict, older: str, newer: str) -> bool:
@@ -351,6 +373,7 @@ def commit_report(root: Path, name: str) -> dict:
     except (KeyError, TypeError):
         r["dropped_names"] = None
     r["has_splat"] = (folder / "splat" / "clean.ply").is_file()
+    r["has_view"] = fresh_view(folder / "splat" / "clean.ply")  # splat/clean.sog for the viewer (T19)
     return r
 
 
@@ -431,7 +454,8 @@ def list_diffs(root: Path) -> list[dict]:
 def diff_report(root: Path, older: str, newer: str) -> dict:
     """The diff's report.json with its available comparison views, sorted by filename."""
     folder, report = _diff_report(root, older, newer)
-    return {**report, "views": _diff_views(folder, report)}
+    sog = [n for n, ply in zip(DIFF_VIEW_FILES, DIFF_FILES, strict=True) if fresh_view(folder / ply)]
+    return {**report, "views": _diff_views(folder, report), "view_files": sog}
 
 
 def _diff_views(folder: Path, report: dict) -> list[str]:

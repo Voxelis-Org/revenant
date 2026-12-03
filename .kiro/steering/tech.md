@@ -18,8 +18,9 @@
 1. probe: duration, size, fps, rotation; refuse clips over the length limit.
 2. frame_select: score every frame at 320 px using Laplacian sharpness, then keep the sharpest
    frame per window and write colour frames plus equalised grey copies.
-3. colmap: SIFT on equalised grey copies, sequential matching (overlap 15-25), global mapper,
-   keep the largest model, undistort to pinhole `scene/sparse/0` + `scene/images`.
+3. colmap: SIFT on equalised grey copies, adjacent and quadratic matching, global mapper,
+   retry with its fitted focal lengths and compare connected frame counts, undistort to pinhole
+   `scene/sparse/0` + `scene/images`.
 4. solve_check: drop images not tied to the main group (pairs sharing < 30 points). Report
    limited upward coverage after undistortion when the poses agree on the estimated up axis.
 5. train (**GPU**): gsplat, SfM init, 0.8 L1 + 0.2 (1 − SSIM), writes a standard 3DGS PLY. Optional

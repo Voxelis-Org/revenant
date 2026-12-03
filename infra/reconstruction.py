@@ -93,7 +93,7 @@ def view_sheets(older_scene: Path, job_dir: Path, count: int):
         yield Path(scene.names[i]).stem + ".png", buf.getvalue()
 
 
-def compare(old_dir: Path, placed: Path, job_dir: Path) -> dict:
+def compare(old_dir: Path, placed: Path, job_dir: Path, *, repeat_before: Path | None = None) -> dict:
     """Write the splats and report for a diff in the older commit's frame."""
     from infra.modal.render import gsplat_renderer
     from pipeline.diff import diff_commits
@@ -104,6 +104,9 @@ def compare(old_dir: Path, placed: Path, job_dir: Path) -> dict:
 
     for name in ("diff.ply", "newer_aligned.ply", "older_shown.ply"):
         (job_dir / name).unlink(missing_ok=True)
+    repeat = None
+    if repeat_before is not None:
+        repeat = read_splat(repeat_before / "clean.ply"), read_scene(repeat_before / "scene")
     result = diff_commits(
         read_splat(old_dir / "splat/clean.ply"),
         read_splat(placed / "clean.ply"),
@@ -112,6 +115,7 @@ def compare(old_dir: Path, placed: Path, job_dir: Path) -> dict:
         gsplat_renderer,
         Settings().diff,
         lambda line: print(line, flush=True),
+        repeat_before=repeat,
     )
     write_splat(job_dir / "newer_aligned.ply", result.newer_aligned)
     write_splat(job_dir / "older_shown.ply", result.older_shown)

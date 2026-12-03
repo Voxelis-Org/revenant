@@ -23,12 +23,24 @@ from api.common import ApiError, NotFound
 from pipeline.paths import COMMIT_NAME, NAME_JOIN, STEPS
 
 RANGE_SEP = ".."  # `revenant show older..newer`, as in `git diff a..b`
-KINDS = ("removed", "added")
+KINDS = ("removed", "added", "appearance")  # appearance: same shape, new colour (T16, 2026-12-01)
 BAR_WIDTH = 30  # characters of the largest region's stat bar (git diff --stat uses up to ~50)
 WEB_APP = "http://127.0.0.1:8780"  # `revenant serve` default (pipeline/cli.py)
 
 # ANSI colours, git's: yellow commit names, red deletions, green insertions, dim notes.
-_SGR = {"commit": "33", "removed": "31", "added": "32", "dim": "2", "bold": "1"}
+_SGR = {"commit": "33", "removed": "31", "added": "32", "appearance": "33", "dim": "2", "bold": "1"}
+_BAR = {"removed": "-", "added": "+", "appearance": "~"}  # stat bar character per region kind
+_LABEL = {"appearance": "colour"}  # a short kind name keeps the stat columns at 7 characters
+
+# What a repeat capture (`revenant diff --repeat-before`, pipeline/diff.py repeat_conflicts) can
+# and cannot vouch for. Shown with every repeat-checked diff; reports without `repeat_before` get none.
+REPEAT_LIMITS = (
+    "The repeat only vetoes removed or added candidates it saw evidence against; points it never "
+    "observed, or saw only behind something, keep the two-capture verdict.",
+    "It cannot find a change the two-capture diff missed, and changed-appearance (amber) regions "
+    "are not checked against it.",
+    "The report does not record which remaining regions the repeat covered, so a kept region is not confirmed by it.",
+)
 
 Paint = Callable[[str, str], str]
 
@@ -114,6 +126,7 @@ def change_summary(report: object) -> dict:
     counts = {
         "added": _num(raw_counts.get("added")),
         "removed": _num(raw_counts.get("removed")),
+        "appearance": _num(raw_counts.get("appearance")),
         "unfilmed": _num(raw_counts.get("unfilmed")),
         "same_share": _num(raw_counts.get("same_share")),
         "region_counts": {k: _num(raw_rc.get(k)) for k in KINDS},
@@ -142,9 +155,48 @@ def change_summary(report: object) -> dict:
         "views": [v for v in views if isinstance(v, str)] if isinstance(views, list) else [],
         "seconds": _num(r.get("seconds")),
         "older_run": _str(r.get("older_run")),
+        "repeat": repeat_provenance(r),
     }
     summary["headline"] = headline(summary)
     return attach_cautions(summary)
+
+
+def repeat_provenance(report: object) -> dict | None:
+    """The repeat capture a diff was checked against, or None for a two-capture diff (and for
+    reports written before repeat checks): {"commit", "run_id", "reg_id", "rejected": {"removed",
+    "added"} candidate Gaussians it contradicted (null when not recorded), "limitations"}. Pure."""
+    r = _dict(report)
+    if r.get("repeat_before") is None:
+        return None
+    rb = _dict(r.get("repeat_before"))
+    raw = _dict(r.get("counts")).get("repeat_rejected")
+    rejected = None
+    if isinstance(raw, dict):
+        rejected = {"removed": _count(raw.get("removed")), "added": _count(raw.get("added"))}
+    return {
+        "commit": _str(rb.get("commit")),
+        "run_id": _str(rb.get("run_id")),
+        "reg_id": _str(rb.get("reg_id")),
+        "rejected": rejected,
+        "limitations": list(REPEAT_LIMITS),
+    }
+
+
+def repeat_lines(s: dict) -> list[str]:
+    """Text lines on a summary's repeat capture; [] for a two-capture diff."""
+    rp = s.get("repeat")
+    if not rp:
+        return []
+    line = f"Checked against repeat capture {rp['commit'] or '?'} (run {rp['run_id'] or '?'})"
+    rej = rp["rejected"]
+    if rej is not None:
+        line += (
+            f": it contradicted {_fmt(rej['removed'])} removed and {_fmt(rej['added'])} added candidate splats, "
+            "which were dropped"
+        )
+    elif s["status"] == "diff":
+        line += ": the report does not record how many candidates it contradicted"
+    return ["", line + ".", "Repeat limits:", *(f"    {note}" for note in rp["limitations"])]
 
 
 # --- caution hints -------------------------------------------------------------------------------
@@ -361,6 +413,9 @@ def headline(s: dict, paint: Paint | None = None) -> str:
         + ", "
         + p("added", _plural(_region_total(s, "added"), "added region"))
     ]
+    changed = _region_total(s, "appearance")
+    if changed:  # reports from before the colour check have none; their headline is unchanged
+        parts[0] += ", " + p("appearance", f"{_plural(changed, 'region')} of changed appearance")
     unfilmed, same = s["counts"]["unfilmed"], s["counts"]["same_share"]
     if unfilmed is not None:
         parts.append(p("dim", f"{int(unfilmed):,} older splats unfilmed by the newer video"))
@@ -497,6 +552,7 @@ def format_summary(
     lines = [p("commit", f"diff {pair}")]
     if s["status"] != "diff":
         lines += [headline(s, p), "Open each commit on its own to see it in 3D."]
+        lines += repeat_lines(s)
         return "\n".join(lines) + "\n"
     a = s["alignment"]
     lines.append(
@@ -511,15 +567,14 @@ def format_summary(
         width = max(len(f"{g['gaussians'] or 0:,}") for g in regions)
         for g in regions:
             n = g["gaussians"] or 0
-            bar = ("-" if g["kind"] == "removed" else "+") * max(1, round(BAR_WIDTH * n / top))
+            bar = _BAR.get(g["kind"], "+") * max(1, round(BAR_WIDTH * n / top))
             size = " × ".join(f"{x:.2f}" for x in g["size"]) if g["size"] else "?"
             note = f"size {size}"
             if g.get("in_views"):
                 note += " · in sheets " + ", ".join(v.rsplit(".", 1)[0] for v in g["in_views"])
             pad = " " * (BAR_WIDTH - len(bar))
-            lines.append(
-                f" region {g['n']:<2} {g['kind']:<7} | {n:>{width},} {p(g['kind'], bar)}{pad}  {p('dim', note)}"
-            )
+            label = _LABEL.get(g["kind"], g["kind"])
+            lines.append(f" region {g['n']:<2} {label:<7} | {n:>{width},} {p(g['kind'], bar)}{pad}  {p('dim', note)}")
     else:
         lines.append(" no changed region passed the cluster filter")
     c = s["counts"]
@@ -529,8 +584,10 @@ def format_summary(
         + ", "
         + p("removed", f"{_fmt(c['removed'])} splats removed(-)")
         + ", "
+        + (p("appearance", f"{_fmt(c['appearance'])} changed appearance(~), ") if c.get("appearance") else "")
         + p("dim", f"{_fmt(c['unfilmed'])} unfilmed")
     )
+    lines += repeat_lines(s)
     lines += _caution_lines(s)
     if views:
         lines += ["", f"Check sheets ({len(views)}):"] + [f"    {v}" for v in views]
@@ -556,6 +613,11 @@ def format_log(log: dict, *, color: bool = False) -> str:
         d = c["diff"]
         if d is not None:
             lines += ["", f"    {d['older']}{RANGE_SEP}{c['name']}: " + headline(d, p)]
+            if d.get("repeat"):
+                lines.append(
+                    f"    checked against repeat capture {d['repeat']['commit'] or '?'}; "
+                    "regions it did not observe keep the two-capture verdict"
+                )
     return "\n".join(lines) + "\n"
 
 

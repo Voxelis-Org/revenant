@@ -10,8 +10,10 @@ imported inside the function that reads image headers.
 from __future__ import annotations
 
 import os
+import sqlite3
 import time
 from collections.abc import Sequence
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -26,7 +28,7 @@ from pipeline.paths import RunPaths
 from pipeline.reports import StepReport, finish_step_report, write_step_report
 from pipeline.scene import PINHOLE_ID, scene_from_model, upward_coverage_degrees
 from pipeline.settings import CameraSettings, settings_dict
-from pipeline.solve_check import SolveCheckError, SolveCheckResult, apply_solve_check
+from pipeline.solve_check import SolveCheckError, SolveCheckResult, apply_solve_check, find_groups
 from pipeline.tools import ColmapTool, CommandResult
 
 ADVICE_FILM = "film slowly with overlap between views, good light and textured surfaces in view"
@@ -35,6 +37,11 @@ ADVICE_SHORTER = "film a shorter clip"
 ADVICE_UPWARD = (
     "The solved frames have limited upward coverage. If upper walls or the ceiling matter, "
     "include a slow pass with the phone angled up and overlap with the rest of the capture."
+)
+
+ADVICE_FEW_FRAMES = (
+    "Only {kept} frames were solved; splats from fewer than {floor} frames come out blurry. For a "
+    "sharp result, film a slow 30-60 s pass that circles back over the same area."
 )
 
 MapperName = Literal["global_mapper", "mapper"]
@@ -60,6 +67,8 @@ def colmap_commands(paths: RunPaths, s: CameraSettings) -> dict[str, list[tuple[
         "sequential_matcher": [
             ("database_path", db),
             ("SequentialMatching.overlap", str(s.sequential_overlap)),
+            ("SequentialMatching.quadratic_overlap", "0"),
+            ("SequentialMatching.loop_detection", "0"),
             ("FeatureMatching.use_gpu", "0"),
         ],
         "view_graph_calibrator": [("database_path", db)],
@@ -128,15 +137,20 @@ def run_command(
     colmap: ColmapTool,
     s: CameraSettings,
     report: StepReport,
+    *,
+    pass_name: str = "",
 ) -> CommandResult:
     """Run one COLMAP command with its own log file, record it, and raise on a timeout (5.6).
 
     A non-zero exit is returned to the caller, which decides between failing and the fallback.
     """
     record: dict = {"command": command, "options": dict(options), "exit_code": None, "seconds": None, "placed": None}
+    if pass_name:
+        record["pass"] = pass_name
     report.commands.append(record)
     try:
-        result = colmap.run(command, options, timeout_s=s.tool_timeout_s, log_path=paths.colmap_logs / f"{command}.log")
+        log_name = f"{command}{'-' + pass_name if pass_name else ''}.log"
+        result = colmap.run(command, options, timeout_s=s.tool_timeout_s, log_path=paths.colmap_logs / log_name)
     except ToolFailure as exc:
         record["seconds"] = exc.seconds
         if exc.kind == "missing":
@@ -165,11 +179,13 @@ def _run_mapper(
     colmap: ColmapTool,
     s: CameraSettings,
     report: StepReport,
+    *,
+    pass_name: str = "",
 ) -> tuple[int, list[tuple[int, ModelCounts]]]:
     """Run one mapper into a freshly emptied `out_dir`; returns (exit code, model counts).
     Models are read only after exit code 0."""
     reset_dir(paths.root, out_dir)
-    result = run_command(name, options, paths, colmap, s, report)
+    result = run_command(name, options, paths, colmap, s, report, pass_name=pass_name)
     exit_code = int(result.exit_code if result.exit_code is not None else -1)
     counts = model_counts(out_dir) if exit_code == 0 else []
     if counts:
@@ -194,15 +210,33 @@ def run_colmap(paths: RunPaths, colmap: ColmapTool, s: CameraSettings, report: S
         result = run_command(name, commands[name], paths, colmap, s, report)
         if result.exit_code != 0:
             raise StageError("cameras", f"{name} failed with exit code {result.exit_code}", ADVICE_FILM)
+    far_matching = _set_options(
+        commands["sequential_matcher"],
+        **{
+            "SequentialMatching.overlap": str(s.sequential_far_overlap),
+            "SequentialMatching.quadratic_overlap": "1",
+        },
+    )
+    result = run_command("sequential_matcher", far_matching, paths, colmap, s, report, pass_name="far")
+    if result.exit_code != 0:
+        raise StageError("cameras", f"far sequential matching failed with exit code {result.exit_code}", ADVICE_FILM)
 
+    calibration = commands["view_graph_calibrator"]
+    mapping = commands["global_mapper"]
+    if s.focal_second_pass and s.camera_model == "OPENCV" and paths.database.is_file():
+        first_db = paths.colmap / "calibrated.db"
+        try:
+            _copy_camera_database(paths.database, first_db)
+        except (OSError, sqlite3.Error) as exc:
+            raise StageError("cameras", f"could not copy the COLMAP database: {exc}", "check free disk space") from exc
+        calibration = _set_options(calibration, database_path=_abs(first_db))
+        mapping = _set_options(mapping, database_path=_abs(first_db))
     fallback: dict | None = None
-    result = run_command("view_graph_calibrator", commands["view_graph_calibrator"], paths, colmap, s, report)
+    result = run_command("view_graph_calibrator", calibration, paths, colmap, s, report)
     if result.exit_code != 0:
         fallback = {"failed_command": "view_graph_calibrator", "exit_code": result.exit_code}
     else:
-        exit_code, counts = _run_mapper(
-            "global_mapper", paths.sparse, commands["global_mapper"], paths, colmap, s, report
-        )
+        exit_code, counts = _run_mapper("global_mapper", paths.sparse, mapping, paths, colmap, s, report)
         chosen = pick_model(counts)
         if exit_code != 0 or chosen is None:
             fallback = {"failed_command": "global_mapper", "exit_code": exit_code}
@@ -224,6 +258,128 @@ def run_fallback_mapper(
     if exit_code != 0 or chosen is None:
         raise StageError("cameras", "COLMAP could not place the frames", ADVICE_FILM)
     return _chosen(paths.sparse_mapper, chosen, counts, "mapper", fallback, report)
+
+
+def _kept_count(model_dir: Path, s: CameraSettings) -> int:
+    """Images the Solve_Check would keep from `model_dir`, without writing or deleting anything."""
+    return _largest_group(read_model(model_dir), s)
+
+
+def _largest_group(model: ColmapModel, s: CameraSettings) -> int:
+    return max(map(len, find_groups(model, s.tie_points)), default=0)
+
+
+def _set_options(options: Sequence[tuple[str, str]], **changes: str) -> list[tuple[str, str]]:
+    return list((dict(options) | changes).items())
+
+
+def _copy_camera_database(source: Path, target: Path) -> None:
+    with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True)) as original:
+        with closing(sqlite3.connect(target)) as copy:
+            original.backup(copy)
+
+
+def _seed_focal(database: Path, focal: np.ndarray) -> None:
+    with closing(sqlite3.connect(database)) as connection, connection:
+        cameras = connection.execute("SELECT camera_id, model, params FROM cameras").fetchall()
+        if len(cameras) != 1 or cameras[0][1] != 4:
+            raise ValueError("the matched database does not contain a single OPENCV camera")
+        camera_id, _, blob = cameras[0]
+        params = np.frombuffer(blob, dtype="<f8").copy()
+        if len(params) != 8:
+            raise ValueError("the matched database contains invalid OPENCV camera parameters")
+        params[:2] = focal
+        params[4:] = 0
+        connection.execute(
+            "UPDATE cameras SET params = ?, prior_focal_length = 1 WHERE camera_id = ?",
+            (params.tobytes(), camera_id),
+        )
+
+
+def retry_focal_solve(
+    paths: RunPaths, colmap: ColmapTool, s: CameraSettings, report: StepReport, mapped: MapperResult, selected: int
+) -> MapperResult:
+    """Voxelis second pass, seeded from bundle adjustment and gated on connected coverage."""
+    if (
+        not s.focal_second_pass
+        or s.camera_model != "OPENCV"
+        or mapped.mapper_used != "global_mapper"
+        or not paths.database.is_file()
+    ):
+        return mapped
+    required = max(s.min_kept, s.min_kept_share * selected)
+    try:
+        first = read_model(mapped.model_dir)
+    except ColmapFormatError:
+        return mapped  # The normal solve check reports an unreadable model.
+    if len(first.images.ids) < required or first.cameras.model_ids.tolist() != [4]:
+        return mapped
+    focal = first.cameras.params[0][:2]
+    if not (np.isfinite(focal).all() and (focal > 0).all()):
+        return mapped
+
+    stats = {"first_kept": _largest_group(first, s), "seed_focal_px": focal.tolist(), "used": False}
+    report.counts["focal_second_pass"] = stats
+    second_db = paths.colmap / "focal.db"
+    second_sparse = paths.colmap / "sparse-focal"
+    try:
+        _copy_camera_database(paths.database, second_db)
+        _seed_focal(second_db, focal)
+        calibration = run_command(
+            "view_graph_calibrator", [("database_path", _abs(second_db))], paths, colmap, s, report, pass_name="focal"
+        )
+        if calibration.exit_code != 0:
+            stats["reason"] = "the second calibration failed"
+            return mapped
+        mapping = _set_options(
+            colmap_commands(paths, s)["global_mapper"], database_path=_abs(second_db), output_path=_abs(second_sparse)
+        )
+        _, counts = _run_mapper("global_mapper", second_sparse, mapping, paths, colmap, s, report, pass_name="focal")
+        chosen = pick_model(counts)
+        if chosen is None:
+            stats["reason"] = "the second mapper produced no model"
+            return mapped
+        second = read_model(second_sparse / str(chosen))
+        stats["second_kept"] = _largest_group(second, s)
+    except (OSError, sqlite3.Error, ValueError, StageError) as exc:
+        stats["reason"] = str(exc)
+        return mapped
+    if len(second.images.ids) < required or stats["second_kept"] < stats["first_kept"]:
+        stats["reason"] = "the second model would keep fewer connected frames or place too few frames"
+        return mapped
+    stats["used"] = True
+    return _chosen(second_sparse, chosen, counts, "global_mapper", None, report)
+
+
+def retry_partial_solve(
+    paths: RunPaths, colmap: ColmapTool, s: CameraSettings, report: StepReport, mapped: MapperResult, selected: int
+) -> MapperResult:
+    """global_mapper can pass the Solve_Check yet split a short clip (kitchen-before, 2026-12-01:
+    groups of 31 and 17 of 48, 17 dropped). When it would keep under `retry_kept_share` of the
+    selected frames, run the incremental mapper once and keep whichever solve keeps more images.
+    Nothing is written to `colmap/solved/` here; the caller applies the Solve_Check to the winner.
+    Records `retry` in the counts (the frames each mapper would keep and the one used)."""
+    if mapped.mapper_used != "global_mapper" or s.retry_kept_share <= 0:
+        return mapped
+    try:
+        first = _kept_count(mapped.model_dir, s)
+    except ColmapFormatError:
+        return mapped  # the Solve_Check below reports the unreadable model
+    if first >= s.retry_kept_share * selected:
+        return mapped
+    before = dict(report.counts)
+    reason = {"global_mapper_kept": first, "selected": selected}
+    try:
+        other = run_fallback_mapper(paths, colmap, s, report, {"failed_check": "partial_solve", "kept": first})
+        second = _kept_count(other.model_dir, s)
+    except (StageError, ColmapFormatError):
+        report.counts = {**before, "retry": {**reason, "mapper_kept": None, "used": "global_mapper"}}
+        return mapped
+    if second > first:
+        report.counts["retry"] = {**reason, "mapper_kept": second, "used": "mapper"}
+        return other
+    report.counts = {**before, "retry": {**reason, "mapper_kept": second, "used": "global_mapper"}}
+    return mapped
 
 
 def _chosen(
@@ -384,14 +540,16 @@ def solve_cameras(
         for folder in (paths.colmap, paths.scene):
             reset_dir(paths.root, folder)
         mapped = run_colmap(paths, colmap, s, report)
+        mapped = retry_focal_solve(paths, colmap, s, report, mapped, len(selection.names))
+        mapped = retry_partial_solve(paths, colmap, s, report, mapped, len(selection.names))
         placed = read_counts(mapped.model_dir).images
         report.counts["placed"] = placed
         try:
             solved, result = apply_solve_check(paths, mapped.model_dir, len(selection.names), s)
         except SolveCheckError as exc:
             report.counts["solve_check"] = exc.result.counts()
-            if mapped.mapper_used != "global_mapper":
-                raise
+            if mapped.mapper_used != "global_mapper" or "retry" in report.counts:
+                raise  # the incremental mapper already ran (or was the first choice)
             # global_mapper can split a clip into many small Groups (test2-b on Modal: 32 of 150
             # kept, measured 2026-11-20) where the incremental mapper keeps one; try it once.
             # If the fallback also fails, the first solve check's error and fields stand.
@@ -418,13 +576,18 @@ def solve_cameras(
             raise _undistortion_failed(f"the scene model could not be read: {exc}") from exc
         coverage = upward_coverage_degrees(scene, s.min_up_agreement)
         report.counts["upward_coverage_degrees"] = coverage
+        warnings = []
+        if len(scene.names) < s.min_good_frames:  # short SceneDiff clips: 21-31 solved (2026-12-01)
+            warnings.append(ADVICE_FEW_FRAMES.format(kept=len(scene.names), floor=s.min_good_frames))
         if coverage is not None and coverage < s.min_upward_degrees:
-            report.counts["capture_warning"] = ADVICE_UPWARD
+            warnings.append(ADVICE_UPWARD)
+        if warnings:
+            report.counts["capture_warning"] = " ".join(warnings)
         point_count = len(model.points3d.ids)
         report.counts["scene_images"] = len(scene.names)
         report.counts["scene_points3d"] = point_count
     except BaseException as exc:
-        finish_step_report(report, status="failed", seconds=time.monotonic() - start, error=exc)  # type: ignore[arg-type]
+        finish_step_report(report, status="failed", seconds=time.monotonic() - start, error=exc)
         write_step_report(paths, report)
         raise
     finish_step_report(report, status="success", seconds=time.monotonic() - start, error=None)

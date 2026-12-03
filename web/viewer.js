@@ -2,15 +2,18 @@
 // diff between two commits (Diff / Older / Newer tabs, legend, regions, alignment). The shell owns
 // routing and layout: it hands a viewer an empty stage and panel and calls the disposer it gets
 // back before it shows anything else. Ported from scripts/viewer.html (the developer preview).
+// Splats are drawn with Spark 2.4 (sparkjs.dev), which reads the PLYs and their SOG viewing
+// copies (pipeline/splat_view.py, T19); it replaced GaussianSplats3D 0.4.7, which reads no SOG.
 
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { ApiError, apiUrl, getJSON, seg } from "/api.js";
 import { captureStops, captureUp, mountNavigation } from "./demo/3d/navigation.js";
 
-// The tints pipeline/diff.py bakes into diff.ply (GREEN, RED, the unfilmed grey); the legend must match.
+// The tints pipeline/diff.py bakes into diff.ply (GREEN, RED, AMBER, the unfilmed grey); the legend must match.
 const ADDED = "#1aff4d";
 const REMOVED = "#ff1f33";
+const APPEARANCE = "#ffb30d";
 const UNFILMED = "#8c8c8c";
 const STEPS = ["frames", "cameras", "train", "clean", "check"];
 const FALLBACK_CAMERA = { p: [0, 0, -4], look: [0, 0, 0], span: 4 };
@@ -58,6 +61,9 @@ function createSession(stage, panel) {
     releasing: Promise.resolve(), // the GPU release of earlier views, in order
     token: 0, // bumped by every new 3D load; a load whose token is stale stops quietly
     cleanups: [],
+    redraw: null, // draws the current view again (Retry, the quality switch)
+    sheets: [], // check sheets [{src, caption}] offered when the 3D view fails
+    fullPly: false,
   };
   s.on = (target, type, fn, opts) => {
     target.addEventListener(type, fn, opts);
@@ -103,19 +109,25 @@ function dropView(s) {
 function buildStage(s) {
   const root = document.createElement("div");
   root.className = "rv-stage";
-  root.innerHTML = `<div class="rv-view"></div>
-    <div class="rv-tabs" role="tablist" hidden></div>
-    <div class="rv-msg" hidden></div>
+  root.tabIndex = 0; // the focus target when the element that had focus goes away
+  root.innerHTML = `<div class="rv-view" aria-busy="false"></div>
+    <div class="rv-tabs" role="tablist" aria-label="Splat to show" hidden></div>
+    <div class="rv-msg" hidden><p class="rv-msg-text"></p><div class="rv-msg-actions" hidden></div></div>
     <div class="rv-hud"></div>
-    <div class="rv-big" hidden><img alt=""><div class="rv-big-cap"></div></div>`;
+    <div class="rv-live" role="status" aria-live="polite"></div>
+    <div class="rv-big" role="dialog" aria-label="Enlarged image" hidden><img alt=""><div class="rv-big-cap"></div><button type="button" class="rv-big-close">Close</button></div>`;
   // The shell should link viewer.css; if it does not, pull it in here (inside the stage).
   const linked = [...document.querySelectorAll('link[rel="stylesheet"]')].some((l) => /\/viewer\.css(\?|$)/.test(l.href));
   if (!linked) root.insertAdjacentHTML("afterbegin", `<link rel="stylesheet" href="/viewer.css">`);
   s.stage.replaceChildren(root);
+  s.rootEl = root;
   s.viewEl = root.querySelector(".rv-view");
   s.tabsEl = root.querySelector(".rv-tabs");
   s.msgEl = root.querySelector(".rv-msg");
+  s.msgTextEl = root.querySelector(".rv-msg-text");
+  s.msgActionsEl = root.querySelector(".rv-msg-actions");
   s.hudEl = root.querySelector(".rv-hud");
+  s.liveEl = root.querySelector(".rv-live");
   s.bigEl = root.querySelector(".rv-big");
   s.nav = mountNavigation(root, s.viewEl);
 
@@ -128,35 +140,134 @@ function buildStage(s) {
   s.on(window, "keydown", (e) => {
     if (e.key === "Escape" && !s.bigEl.hidden) closeBig(s);
   });
+  // Arrow keys, Home and End move focus between the tabs; Enter or Space (a button click) opens one,
+  // so stepping past a tab does not start (and cancel) a large download.
+  s.tabsEl.addEventListener("keydown", (e) => {
+    const tabs = [...s.tabsEl.querySelectorAll("button")];
+    const at = tabs.indexOf(e.target);
+    const to = at < 0 ? undefined : { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: tabs.length - 1 }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    tabs[(to + tabs.length) % tabs.length].focus();
+  });
+}
+
+/** Where focus goes when the focused element disappears: the open tab, else the stage. */
+function stableFocus(s) {
+  return (!s.tabsEl.hidden && s.tabsEl.querySelector('[aria-selected="true"]')) || s.rootEl;
+}
+
+function focusQuietly(el) {
+  if (el && typeof el.focus === "function") el.focus({ preventScroll: true });
+}
+
+/** Say `text` to screen readers once (the HUD's percentages are not announced). */
+function announce(s, text, { urgent = false } = {}) {
+  if (s.disposed) return;
+  s.liveEl.setAttribute("aria-live", urgent ? "assertive" : "polite");
+  s.liveEl.textContent = text;
+}
+
+function setBusy(s, busy) {
+  if (!s.disposed) s.viewEl.setAttribute("aria-busy", String(busy));
 }
 
 function setHud(s, text) {
   if (!s.disposed) s.hudEl.textContent = text;
 }
 
-/** A centred message over the stage (null hides it); `error` styles it as a failure. */
-function setMsg(s, text, { error = false } = {}) {
+/**
+ * A centred message over the stage (null hides it); `error` styles it as a failure and announces it
+ * at once. `actions` [{label, run}] become buttons under the text. When focus was inside the old
+ * message, it moves to the first new button, or to the open tab or the stage when there is none.
+ */
+function setMsg(s, text, { error = false, actions = [] } = {}) {
   if (s.disposed) return;
+  const hadFocus = s.msgEl.contains(document.activeElement);
   s.msgEl.hidden = !text;
-  s.msgEl.classList.toggle("rv-err", error);
-  s.msgEl.textContent = text || "";
+  s.msgEl.classList.toggle("rv-err", Boolean(text) && error);
+  s.msgTextEl.textContent = text || "";
+  const buttons = (text ? actions : []).map(({ label, run }) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "rv-msg-action";
+    b.textContent = label;
+    b.addEventListener("click", run);
+    return b;
+  });
+  s.msgActionsEl.replaceChildren(...buttons);
+  s.msgActionsEl.hidden = !buttons.length;
+  if (text) announce(s, text, { urgent: error });
+  // A Retry that fails again puts focus on the new Retry, unless the user moved on meanwhile.
+  const back = text && s.msgFocusParked && document.activeElement === s.msgFocusParked;
+  s.msgFocusParked = null;
+  if (hadFocus || back) {
+    const to = buttons[0] || stableFocus(s);
+    focusQuietly(to);
+    if (!text) s.msgFocusParked = to;
+  }
+}
+
+/**
+ * The 3D view failed: say why, with Retry, the other file when the full PLY was asked for and a
+ * viewing copy exists, and the diff's check sheets when it has any.
+ */
+function failView(s, item, text) {
+  if (s.disposed) return;
+  setBusy(s, false);
+  const actions = [];
+  if (s.redraw) actions.push({ label: "Retry", run: () => s.redraw() });
+  if (item.sog && s.fullPly) actions.push({ label: "Show the viewing copy", run: () => setQuality(s, false) });
+  if (s.sheets.length) {
+    const [sheet] = s.sheets;
+    actions.push({ label: "Open the check sheets", run: () => openBig(s, sheet.src, sheet.caption) });
+  }
+  setMsg(s, text, { error: true, actions });
+  setHud(s, `${item.label} not shown`);
+  renderQualitySwitch(s, item, "failed");
+}
+
+/** Start a 3D draw; an error it throws while it is still the current draw becomes failView. */
+function draw(s, item, start) {
+  const done = start(); // showSplat / showSolve bump s.token before their first await
+  const mine = s.token;
+  done.catch((e) => {
+    console.warn("viewer: draw", e);
+    if (!s.live(mine)) return;
+    dropView(s);
+    failView(s, item, `Could not show ${item.label}: ${readable(e)}.`);
+  });
 }
 
 function openBig(s, src, caption) {
+  if (s.bigEl.hidden) s.bigOpener = document.activeElement;
   s.bigEl.querySelector("img").src = src;
   s.bigEl.querySelector(".rv-big-cap").textContent = caption || "";
   s.bigEl.hidden = false;
+  focusQuietly(s.bigEl.querySelector(".rv-big-close"));
 }
 
 function closeBig(s) {
+  if (s.bigEl.hidden) return;
   s.bigEl.hidden = true;
   s.bigEl.querySelector("img").removeAttribute("src");
+  const back = s.bigOpener;
+  s.bigOpener = null;
+  focusQuietly(back && back.isConnected && back !== document.body ? back : stableFocus(s));
 }
 
-/** Every `img[data-big]` under `root` opens in the stage's overlay on click. */
+/** Every `img[data-big]` under `root` opens in the stage's overlay on click, Enter or Space. */
 function wireEnlarge(s, root) {
   root.querySelectorAll("img[data-big]").forEach((im) => {
+    im.tabIndex = 0;
+    im.setAttribute("role", "button");
+    im.setAttribute("aria-label", `Enlarge ${im.dataset.big}`);
     im.addEventListener("click", () => openBig(s, im.src, im.dataset.big));
+    im.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      e.preventDefault();
+      openBig(s, im.src, im.dataset.big);
+    });
     im.addEventListener("error", () => im.classList.add("rv-missing"), { once: true });
   });
 }
@@ -190,8 +301,10 @@ function firstCamera(sparse) {
 
 /** The camera solve as coloured points, the camera path (green) and view directions (yellow). */
 async function showSolve(s, sparse) {
+  const item = { label: "camera solve" };
   const token = ++s.token;
   setMsg(s, null);
+  renderQualitySwitch(s, item);
   await dropView(s);
   if (!s.live(token)) return;
   const host = document.createElement("div");
@@ -202,8 +315,7 @@ async function showSolve(s, sparse) {
     renderer = new THREE.WebGLRenderer({ antialias: true });
   } catch (e) {
     host.remove();
-    setMsg(s, `Could not start WebGL to draw the camera solve: ${readable(e)}`, { error: true });
-    setHud(s, "camera solve not shown");
+    failView(s, item, `Could not start WebGL to draw the camera solve: ${readable(e)}. ${NO_WEBGL}`);
     return;
   }
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -264,10 +376,11 @@ async function showSolve(s, sparse) {
     controls.update();
     renderer.render(scene, camera);
   });
-  s.view = {
+  const view = {
     camera,
     controls,
     detach() {
+      unwatch();
       renderer.setAnimationLoop(null);
       observer.disconnect();
       controls.dispose();
@@ -276,9 +389,15 @@ async function showSolve(s, sparse) {
     async release() {
       for (const o of owned) o.dispose();
       renderer.dispose();
-      renderer.forceContextLoss();
+      try {
+        renderer.forceContextLoss();
+      } catch {
+        // the context is gone already
+      }
     },
   };
+  const unwatch = watchContext(s, renderer, view, item);
+  s.view = view;
   s.nav.setView({ camera, controls, speed: 0.25 * start.span }, {
     p: camera.position.toArray(), look: controls.target.toArray(),
   });
@@ -292,17 +411,12 @@ async function showSolve(s, sparse) {
 // --- Gaussian splats -----------------------------------------------------------------------------
 
 /**
- * Why a splat download failed, in words: GET the URL again and stop at the headers (the body is
- * aborted, so a 200 MB file is not fetched twice). GaussianSplats3D replaces the HTTP error with
- * "Could not load file", so this is the only place the status and the API's message come from.
+ * Fetch a splat file with progress. Resolves to its bytes; rejects with an Error whose message
+ * says why in words (the HTTP status and the API's own message when it sent one).
  */
-async function whyDownloadFailed(url, signal) {
-  const probe = new AbortController();
-  const stop = () => probe.abort();
-  signal.addEventListener("abort", stop, { once: true });
-  try {
-    const res = await fetch(url, { signal: probe.signal });
-    if (res.ok) return "the file downloaded but could not be read as a splat PLY";
+async function fetchSplat(url, signal, onProgress) {
+  const res = await fetch(url, { signal });
+  if (!res.ok) {
     let message = `${res.status} ${res.statusText}`;
     try {
       const body = await res.json();
@@ -310,125 +424,274 @@ async function whyDownloadFailed(url, signal) {
     } catch {
       // not JSON: keep the status line
     }
-    return message;
-  } catch (e) {
-    return `the server did not answer (${readable(e)})`;
-  } finally {
-    signal.removeEventListener("abort", stop);
-    probe.abort();
+    throw new Error(message);
   }
+  const total = Number(res.headers.get("Content-Length")) || 0;
+  if (!res.body || !total) return new Uint8Array(await res.arrayBuffer());
+  // A compressed answer (a proxy's gzip) announces its encoded length and streams more bytes than
+  // that; collect chunks rather than trusting the length, and call only a short plain answer cut off.
+  const encoded = Boolean(res.headers.get("Content-Encoding"));
+  const chunks = [];
+  const reader = res.body.getReader();
+  let got = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    got += value.length;
+    onProgress(Math.min(1, got / total));
+  }
+  if (!encoded && got < total) throw new Error(`the download stopped after ${got} of ${total} bytes`);
+  if (chunks.length === 1) return chunks[0];
+  const bytes = new Uint8Array(got);
+  let at = 0;
+  for (const c of chunks) {
+    bytes.set(c, at);
+    at += c.length;
+  }
+  return bytes;
+}
+
+const NO_WEBGL = "Turn on hardware acceleration in the browser or try another browser, then retry.";
+const FETCH_HINT = "Check the connection and that the server is still running, then retry.";
+const DECODE_HINT = "The file may be damaged or incomplete; retry, or use the other file if offered.";
+const hint = (e) => (e && e.kind === "decode" ? DECODE_HINT : FETCH_HINT);
+
+/**
+ * Show a failure when the browser drops this view's WebGL context (a GPU reset, too little graphics
+ * memory). Detached views are ignored: release() forces their context loss on purpose. Returns the
+ * function that removes the listener.
+ */
+function watchContext(s, renderer, view, item) {
+  const canvas = renderer.domElement;
+  const lost = (e) => {
+    e.preventDefault();
+    if (s.disposed || s.view !== view) return;
+    dropView(s); // stops drawing and aborts a download still running
+    failView(
+      s,
+      item,
+      `The browser lost the WebGL context while drawing ${item.label} (a graphics reset or too little ` +
+        `graphics memory). Retry to draw it again${item.sog && s.fullPly ? ", or show the smaller viewing copy" : ""}.`,
+    );
+  };
+  canvas.addEventListener("webglcontextlost", lost);
+  return () => canvas.removeEventListener("webglcontextlost", lost);
 }
 
 /**
- * Load one PLY into a new GaussianSplats3D viewer inside the stage, after the previous view is
- * released (two 200 MB scenes never sit in memory together). `cam` is {p, look, span}.
+ * The file to draw for one splat: its SOG viewing copy (pipeline/splat_view.py: quantised, base
+ * colours only, many times smaller) unless the viewer asked for full PLYs, else the PLY itself.
  */
-async function showSplat(s, { url, file, label, cam, home = cam, bytes }) {
-  const token = ++s.token;
+function splatSource(s, item) {
+  return item.sog && !s.fullPly ? { ...item, url: item.sog.url, file: item.sog.file, bytes: item.sog.bytes, copy: true } : item;
+}
+
+/**
+ * Draw one splat with Spark (sparkjs.dev, three.js) inside the stage, after the previous view is
+ * released (two 200 MB scenes never sit in memory together). `item` is {url, file, label, bytes,
+ * sog?: {url, file}}; with `sog` the viewing copy loads first, and the PLY when the copy fails.
+ * `cam` is {p, look, span, up}. Spark reads both PLY (spherical harmonics up to degree 3) and SOG.
+ */
+async function showSplat(s, item) {
+  const { cam, home = cam } = item;
+  const first = splatSource(s, item);
+  const token = ++s.token; // every earlier load (another tab, the other quality) is stale from here
   setMsg(s, null);
-  const size = typeof bytes === "number" ? `, ${(bytes / 1e6).toFixed(0)} MB` : "";
-  setHud(s, `loading ${label} (${file}${size}) …`);
+  setBusy(s, true);
+  renderQualitySwitch(s, item, "loading");
+  announce(s, `Loading ${item.label}${first.copy ? " (viewing copy)" : ""} …`);
+  setHud(s, `loading ${item.label} …`);
   await dropView(s);
   if (!s.live(token)) return;
-  let GS;
+  let Spark;
   try {
-    GS = await import("@mkkellogg/gaussian-splats-3d");
+    Spark = await import("@sparkjsdev/spark");
   } catch (e) {
     if (!s.live(token)) return;
-    setMsg(s, `Could not load the splat viewer library from cdn.jsdelivr.net: ${readable(e)}`, { error: true });
-    setHud(s, `${label} not shown`);
+    failView(s, item, `Could not load the splat viewer library (Spark) from cdn.jsdelivr.net: ${readable(e)}. ${FETCH_HINT}`);
     return;
   }
   if (!s.live(token)) return;
 
-  // GaussianSplats3D 0.4.7 ends dispose() with document.body.removeChild(rootElement), which throws
-  // for a root inside the page. Everything it owns is freed before that line, so release() below
-  // swallows that error; the host element is ours and removed by detach().
   const host = document.createElement("div");
   host.className = "rv-canvas";
   s.viewEl.appendChild(host);
-  let viewer;
+  let renderer;
   try {
-    viewer = new GS.Viewer({
-      rootElement: host,
-      cameraUp: home.up || [0, -1, 0],
-      initialCameraPosition: cam.p,
-      initialCameraLookAt: cam.look,
-      sharedMemoryForWorkers: false,
-      gpuAcceleratedSort: false,
-      ignoreDevicePixelRatio: matchMedia("(pointer: coarse)").matches,
-    });
+    renderer = new THREE.WebGLRenderer({ antialias: false });
   } catch (e) {
     host.remove();
-    setMsg(s, `Could not start WebGL to draw ${label}: ${readable(e)}`, { error: true });
-    setHud(s, `${label} not shown`);
+    failView(s, item, `Could not start WebGL to draw ${item.label}: ${readable(e)}. ${NO_WEBGL}`);
     return;
   }
-  // Revenant owns keyboard navigation. The renderer's default shortcuts listen on the window.
-  if (typeof viewer.keyDownListener === "function") window.removeEventListener("keydown", viewer.keyDownListener);
-  let processing = false;
-  let loading = null;
+  renderer.setPixelRatio(matchMedia("(pointer: coarse)").matches ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+  host.appendChild(renderer.domElement);
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x000000);
+  const camera = new THREE.PerspectiveCamera(50, 1, 0.01, 1000);
+  camera.up.fromArray(home.up || [0, -1, 0]); // COLMAP frames: picture-up is -y unless the solve says otherwise
+  camera.position.fromArray(cam.p);
+  const controls = new OrbitControls(camera, renderer.domElement);
+  controls.target.fromArray(cam.look);
+  controls.update();
+  const spark = new Spark.SparkRenderer({ renderer });
+  scene.add(spark);
+  const resize = () => {
+    const w = host.clientWidth || 1;
+    const h = host.clientHeight || 1;
+    renderer.setSize(w, h);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+  };
+  const observer = new ResizeObserver(resize);
+  observer.observe(host);
+  resize();
+  const abort = new AbortController();
+  const stop = () => abort.abort();
+  s.signal.addEventListener("abort", stop, { once: true });
+  let mesh = null;
   const view = {
-    get camera() {
-      return viewer.camera;
-    },
-    get controls() {
-      return viewer.controls;
-    },
+    camera,
+    controls,
     detach() {
-      viewer.stop();
+      abort.abort(); // a superseded download stops here
+      s.signal.removeEventListener("abort", stop);
+      unwatch();
+      renderer.setAnimationLoop(null);
+      observer.disconnect();
+      controls.dispose();
       host.remove();
     },
     async release() {
-      // A scene that finished downloading is being built in a worker; disposing under it throws
-      // inside the library, so let the build finish first. A download in progress is aborted.
-      if (processing && loading) await loading.catch(() => {});
-      const renderer = viewer.renderer;
-      try {
-        await viewer.dispose();
-      } catch {
-        // see the note above: the root element is not a child of <body>
+      for (const o of [mesh, spark]) {
+        try {
+          if (o && typeof o.dispose === "function") o.dispose();
+        } catch {
+          // freed already
+        }
       }
+      renderer.dispose();
       try {
-        if (renderer) renderer.forceContextLoss();
+        renderer.forceContextLoss();
       } catch {
         // the context is gone already
       }
     },
   };
+  const unwatch = watchContext(s, renderer, view, item);
   s.view = view;
-  let shown = -1;
-  const PROCESSING = GS.LoaderStatus ? GS.LoaderStatus.Processing : 1;
-  const onProgress = (percent, _label, status) => {
-    if (!s.live(token)) return;
-    if (status === PROCESSING) {
-      if (!processing) setHud(s, `processing ${label} …`);
-      processing = true;
+  const alive = () => s.live(token) && s.view === view;
+
+  const load = async (src) => {
+    const size = typeof src.bytes === "number" ? `, ${(src.bytes / 1e6).toFixed(0)} MB` : "";
+    let shown = -1;
+    setHud(s, `loading ${src.label} (${src.file}${size}) …`);
+    const bytes = await fetchSplat(src.url, abort.signal, (share) => {
+      const whole = Math.floor(100 * share);
+      if (whole === shown || !alive()) return;
+      shown = whole;
+      setHud(s, `loading ${src.label} (${src.file}${size}) … ${whole} %`);
+    });
+    if (!alive()) return null;
+    setHud(s, `processing ${src.label} …`);
+    const made = new Spark.SplatMesh({ fileBytes: bytes, fileName: src.file });
+    try {
+      await made.initialized;
+    } catch (e) {
+      made.dispose();
+      const err = new Error(`the file downloaded but could not be read as a splat (${readable(e)})`);
+      err.kind = "decode";
+      throw err;
+    }
+    if (!alive()) {
+      made.dispose();
+      return null;
+    }
+    return made;
+  };
+
+  let used = first;
+  try {
+    mesh = await load(first);
+  } catch (e) {
+    if (!alive() || abort.signal.aborted) return; // a tab switch, the quality switch or the disposer
+    console.warn(`viewer: ${first.file}`, e);
+    if (!first.copy) {
+      dropView(s);
+      failView(s, item, `Could not load ${first.file}: ${readable(e)}. ${hint(e)}`);
       return;
     }
-    const whole = typeof percent === "number" ? Math.floor(percent) : null;
-    if (whole === shown) return;
-    shown = whole;
-    setHud(s, `loading ${label} (${file}${size}) … ${whole == null ? "" : whole + " %"}`);
-  };
-  try {
-    loading = viewer.addSplatScene(url, { format: GS.SceneFormat.Ply, showLoadingUI: true, progressiveLoad: false, onProgress });
-    await loading;
-  } catch (e) {
-    if (!s.live(token) || s.view !== view) return; // aborted by a tab switch or the disposer
-    const why = await whyDownloadFailed(url, s.signal);
-    if (!s.live(token) || s.view !== view) return;
-    dropView(s);
-    setMsg(s, `Could not load ${file}: ${why}.`, { error: true });
-    setHud(s, `${label} not shown`);
-    console.warn(`viewer: ${file}`, e);
+    used = { ...item, copy: false }; // the viewing copy failed: the PLY is still there
+    renderQualitySwitch(s, item, "fallback");
+    announce(s, `The viewing copy ${first.file} could not be loaded; loading ${used.file} instead …`);
+    try {
+      mesh = await load(used);
+    } catch (e2) {
+      if (!alive() || abort.signal.aborted) return;
+      dropView(s);
+      failView(s, item, `Could not load ${first.file} (${readable(e)}) or ${used.file}: ${readable(e2)}. ${hint(e2)}`);
+      return;
+    }
+  }
+  if (!mesh || !alive()) return;
+  scene.add(mesh);
+  renderer.setAnimationLoop(() => {
+    controls.update();
+    renderer.render(scene, camera);
+  });
+  s.nav.setView({ camera, controls, speed: 0.25 * (home.span || 1) }, home);
+  s.msgFocusParked = null;
+  setBusy(s, false);
+  setHud(s, used.copy ? `${item.label} · viewing copy (${used.file}, base colours)` : item.label);
+  announce(s, `Showing ${item.label}${used.copy ? " (viewing copy)" : ""}.`);
+  renderQualitySwitch(s, item, "shown", used);
+}
+
+function setQuality(s, full) {
+  s.fullPly = full;
+  if (s.redraw) s.redraw();
+}
+
+/**
+ * A panel switch between the SOG viewing copies and the full PLYs (view-dependent colour), shown
+ * from the start of every load of a splat with a copy. `state` is loading, fallback (the copy
+ * failed, the PLY is loading), shown (with `used`, the file drawn) or failed. The button is updated
+ * in place, so it keeps focus; a click during a slow load cancels that load.
+ */
+function renderQualitySwitch(s, item, state, used) {
+  if (s.disposed) return;
+  let box = s.panelEl.querySelector(".rv-quality");
+  if (!item.sog) {
+    if (box) box.hidden = true;
     return;
   }
-  if (!s.live(token) || s.view !== view) return;
-  processing = false;
-  viewer.start();
-  s.nav.setView({ camera: view.camera, controls: view.controls, speed: 0.25 * (home.span || 1) }, home);
-  setHud(s, label);
+  if (!box) {
+    box = document.createElement("section");
+    box.className = "rv-sec rv-quality";
+    box.innerHTML = `<h3 class="rv-h">3D file</h3><div class="rv-note"></div><button type="button" class="rv-quality-toggle"></button>`;
+    box.querySelector("button").addEventListener("click", (e) => {
+      if (e.currentTarget.dataset.action === "copy-again") s.redraw?.();
+      else setQuality(s, !s.fullPly);
+    });
+    s.panelEl.prepend(box);
+  }
+  box.hidden = false;
+  const PLY = "the full PLY (view-dependent colour; a large download)";
+  const COPY = "the compressed viewing copy (.sog, base colours only)";
+  const fell = state === "fallback" || (state === "shown" && used && !used.copy && !s.fullPly);
+  const note = {
+    loading: `Loading ${s.fullPly ? PLY : COPY} …`,
+    fallback: "The viewing copy could not be loaded; loading the full PLY instead …",
+    shown: fell ? "The viewing copy could not be loaded; showing the full PLY instead." : `Showing ${s.fullPly ? PLY : COPY}.`,
+    failed: s.fullPly ? "The full PLY could not be loaded." : "Neither the viewing copy nor the full PLY could be loaded.",
+  }[state];
+  box.querySelector(".rv-note").textContent = note;
+  const button = box.querySelector("button");
+  button.dataset.action = fell && state === "shown" ? "copy-again" : "toggle";
+  button.textContent = button.dataset.action === "copy-again"
+    ? "Try the viewing copy again"
+    : s.fullPly ? "Show the viewing copy" : "Show the full PLY";
 }
 
 // --- panel pieces --------------------------------------------------------------------------------
@@ -521,13 +784,35 @@ function appendNode(s, node) {
 export async function showCommit({ stage, panel, commit }) {
   const s = createSession(stage, panel);
   buildStage(s);
-  runCommit(s, commit).catch((e) => {
-    if (s.disposed) return;
-    console.warn("viewer: commit", e);
-    setMsg(s, `Could not show commit ${commit}: ${readable(e)}`, { error: true });
-    setHud(s, "");
-  });
+  runPage(s, () => runCommit(s, commit), `commit ${commit}`);
   return s.dispose;
+}
+
+/**
+ * Run a page's loader; when it fails (the report could not be fetched), say why with a Retry that
+ * clears the panel and tabs and runs it again.
+ */
+function runPage(s, run, what) {
+  const start = () =>
+    run().catch((e) => {
+      if (s.disposed) return;
+      console.warn(`viewer: ${what}`, e);
+      setBusy(s, false);
+      const retry = () => {
+        s.token++;
+        dropView(s);
+        s.redraw = null;
+        s.sheets = [];
+        s.panelEl.replaceChildren();
+        s.tabsEl.replaceChildren();
+        s.tabsEl.hidden = true;
+        setMsg(s, null);
+        start();
+      };
+      setMsg(s, `Could not show ${what}: ${readable(e)}. ${FETCH_HINT}`, { error: true, actions: [{ label: "Retry", run: retry }] });
+      setHud(s, "");
+    });
+  start();
 }
 
 async function runCommit(s, commit) {
@@ -552,15 +837,20 @@ async function runCommit(s, commit) {
   const artifact = report.artifact || {};
   const hasSplat = summary ? Boolean(summary.has_splat) : artifact.path === "splat/clean.ply";
   if (hasSplat) {
-    await showSplat(s, {
+    const hasView = summary ? Boolean(summary.has_view) : Boolean(report.has_view);
+    const item = {
       url: commitFile(commit, "splat/clean.ply"),
       file: "clean.ply",
       label: "trained splat",
       cam: firstCamera(sparse) || FALLBACK_CAMERA,
       bytes: artifact.size_bytes,
-    });
+      sog: hasView ? { url: commitFile(commit, "splat/clean.sog"), file: "clean.sog" } : null,
+    };
+    s.redraw = () => draw(s, item, () => showSplat(s, item));
+    s.redraw();
   } else if (sparse && firstCamera(sparse)) {
-    await showSolve(s, sparse);
+    s.redraw = () => draw(s, { label: "camera solve" }, () => showSolve(s, sparse));
+    s.redraw();
   } else {
     setMsg(s, "Nothing to show yet for this commit: it has no camera solve and no trained splat.");
     setHud(s, "");
@@ -646,12 +936,7 @@ function renderCommitPanel(s, commit, r, sparse) {
 export async function showDiff({ stage, panel, older, newer }) {
   const s = createSession(stage, panel);
   buildStage(s);
-  runDiff(s, older, newer).catch((e) => {
-    if (s.disposed) return;
-    console.warn("viewer: diff", e);
-    setMsg(s, `Could not show the diff ${older} → ${newer}: ${readable(e)}`, { error: true });
-    setHud(s, "");
-  });
+  runPage(s, () => runDiff(s, older, newer), `the diff ${older} → ${newer}`);
   return s.dispose;
 }
 
@@ -678,14 +963,32 @@ async function runDiff(s, older, newer) {
   let camFrom;
   if (isDiff) {
     camFrom = older; // diff.ply and both shown copies are in the older commit's frame
+    const copies = new Set(Array.isArray(r.view_files) ? r.view_files : []);
+    const sog = (ply) => {
+      const name = ply.replace(/\.ply$/, ".sog");
+      return copies.has(name) ? { url: diffFile(older, newer, name), file: name } : null;
+    };
     views = [
-      { tab: "Diff", file: "diff.ply", url: diffFile(older, newer, "diff.ply"), label: "diff (in the older commit's frame)" },
-      { tab: `Older: ${older}`, file: "older_shown.ply", url: diffFile(older, newer, "older_shown.ply"), label: `${older} (older)` },
+      {
+        tab: "Diff",
+        file: "diff.ply",
+        url: diffFile(older, newer, "diff.ply"),
+        label: "diff (in the older commit's frame)",
+        sog: sog("diff.ply"),
+      },
+      {
+        tab: `Older: ${older}`,
+        file: "older_shown.ply",
+        url: diffFile(older, newer, "older_shown.ply"),
+        label: `${older} (older)`,
+        sog: sog("older_shown.ply"),
+      },
       {
         tab: `Newer: ${newer}`,
         file: "newer_aligned.ply",
         url: diffFile(older, newer, "newer_aligned.ply"),
         label: `${newer} (newer, in the older frame)`,
+        sog: sog("newer_aligned.ply"),
       },
     ];
   } else {
@@ -701,6 +1004,7 @@ async function runDiff(s, older, newer) {
         file: "clean.ply",
         url: commitFile(newer, "splat/clean.ply"),
         label: `${newer} (its own splat; no diff)`,
+        sog: newerSummary && newerSummary.has_view ? { url: commitFile(newer, "splat/clean.sog"), file: "clean.sog" } : null,
       },
     ];
   }
@@ -717,20 +1021,23 @@ async function runDiff(s, older, newer) {
   // Tabs. The camera carries over between them, so Older and Newer show the same viewpoint.
   let active = -1;
   let cam = start;
-  const open = (i) => {
-    if (s.disposed || (i === active && s.view)) return; // the active tab again only retries a failed load
+  // A new tab supersedes a load still running for another one: showSplat bumps the token and drops
+  // the old view, which aborts its download, so a slow earlier file never replaces the chosen one.
+  const open = (i, { force = false } = {}) => {
+    if (s.disposed || (!force && i === active && s.view)) return; // the active tab again only retries a failed load
     cam = s.nav.position() || cam;
     active = i;
     s.tabsEl.querySelectorAll("button").forEach((b, j) => {
       b.classList.toggle("rv-on", j === i);
       b.setAttribute("aria-selected", String(j === i));
+      b.tabIndex = j === i ? 0 : -1;
     });
-    showSplat(s, { ...views[i], cam, home: start }).catch((e) => {
-      if (!s.disposed) setMsg(s, `Could not show ${views[i].file}: ${readable(e)}`, { error: true });
-    });
+    const item = { ...views[i], cam, home: start };
+    draw(s, item, () => showSplat(s, item));
   };
+  s.redraw = () => open(active, { force: true });
   s.tabsEl.innerHTML = views
-    .map((v, i) => `<button type="button" role="tab" data-i="${i}" title="${esc(v.file)}">${esc(v.tab)}</button>`)
+    .map((v, i) => `<button type="button" role="tab" data-i="${i}" aria-selected="false" tabindex="-1" title="${esc(v.file)}">${esc(v.tab)}</button>`)
     .join("");
   s.tabsEl.hidden = false;
   s.tabsEl.querySelectorAll("button").forEach((b) => b.addEventListener("click", () => open(Number(b.dataset.i))));
@@ -768,6 +1075,7 @@ function renderDiffPanel(s, older, newer, r, newerHasSplat) {
         `<div class="rv-legend">
           <div><span class="rv-sw" style="background:${ADDED}"></span><span>added (in ${esc(newer)} only): ${num(regions.added)} regions, ${num(c.added)} splats</span></div>
           <div><span class="rv-sw" style="background:${REMOVED}"></span><span>removed (gone since ${esc(older)}): ${num(regions.removed)} regions, ${num(c.removed)} splats</span></div>
+          ${c.appearance == null ? "" : `<div><span class="rv-sw" style="background:${APPEARANCE}"></span><span>changed appearance (same shape, new colour): ${num(regions.appearance)} regions, ${num(c.appearance)} splats</span></div>`}
           <div><span class="rv-sw" style="background:${UNFILMED}"></span><span>unfilmed (too little coverage to judge): ${num(c.unfilmed)} splats</span></div>
           <div><span class="rv-sw rv-sw-rest"></span><span>everything else: ${esc(newer)} as filmed</span></div>
         </div>
@@ -815,13 +1123,14 @@ function renderDiffPanel(s, older, newer, r, newerHasSplat) {
   const sheets = (isDiff && Array.isArray(r.views) ? r.views : [])
     .map((v) => String(v).replace(/^views\//, ""))
     .filter((v) => /^[0-9]{1,12}\.png$/.test(v));
+  s.sheets = sheets.map((nm) => ({ src: diffFile(older, newer, `views/${nm}`), caption: `check sheet ${nm}` }));
   appendNode(s, framesStrip(s, "Check sheets (views)", sheets, (nm) => diffFile(older, newer, `views/${nm}`)));
 }
 
 /** The regions of the diff; a click points the camera at one. */
 function renderRegions(s, regions) {
   if (!Array.isArray(regions) || !regions.length) return;
-  const colour = { added: ADDED, removed: REMOVED };
+  const colour = { added: ADDED, removed: REMOVED, appearance: APPEARANCE };
   const box = document.createElement("section");
   box.className = "rv-sec";
   box.innerHTML = `<h3 class="rv-h">Regions</h3><ol class="rv-regions">${regions

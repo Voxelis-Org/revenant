@@ -66,7 +66,7 @@ to the local server.
 | --- | --- |
 | `revenant init [dir] [--name place]` | Creates `.revenant/` in `dir` (default: the current folder). Running it again is safe; a different `--name` is refused. |
 | `revenant doctor [--priors depth]` | Checks FFmpeg, FFprobe, COLMAP, and a gsplat pass on CUDA, plus the MoGe-2 setup with `--priors`. |
-| `revenant commit <video> --name <name> [--priors MODE] [--until cameras]` | Reconstructs one video on this machine and adds it to the place when it finishes. |
+| `revenant commit <video> --name <name> [--priors MODE] [--preset fast\|default\|quality] [--until cameras]` | Reconstructs one video on this machine and adds it to the place when it finishes. |
 | `revenant diff <older> <newer> [--views N] [--redo-registration]` | Aligns two completed commits and renders N check sheets on the GPU. |
 | `revenant log`, `revenant show <commit>`, `revenant show <older>..<newer>` | Reads the place's history. |
 | `revenant fsck [--verify-hashes]` | Checks `.revenant/outputs/` for broken, stale, or stray files. |
@@ -92,6 +92,14 @@ page from the project directory. It uses the copy of the video saved by the serv
 Outside an initialized project, `commit`, `diff`, `serve`, and `gui` use Modal by default and
 accept `--local` for local processing. Explicit `REVENANT_OUTPUTS` selects a data directory
 without project discovery. Pair it with `--local` for processing.
+
+## Optional SOG viewing copies
+
+After cleaning, Revenant writes `splat/clean.sog`, a compressed copy the web app loads instead of
+the PLY, with PlayCanvas's splat-transform (the Modal clean image has it). Locally it is optional:
+install the pinned version with `npm install -g @playcanvas/splat-transform@3.8.0` (Node 22 or
+newer), or point `REVENANT_SPLAT_TRANSFORM` at its binary. Without it, commits and diffs are
+unchanged and the app loads the PLYs.
 
 ## Optional depth and wall priors
 

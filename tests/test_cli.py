@@ -168,6 +168,18 @@ def test_diff_reports_its_current_views_even_if_rendering_fails(
     assert ("check sheets unavailable" in capsys.readouterr().err) == (outcome == "render_error")
 
 
+def test_repeat_before_refuses_an_alias_of_an_input_capture(
+    _isolated: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name, digest in (("a", "0" * 64), ("b", "1" * 64), ("alias", "0" * 64)):
+        folder = _isolated / name
+        folder.mkdir(parents=True)
+        (folder / "report.json").write_text(json.dumps({"status": "completed", "run_id": name, "video_sha256": digest}))
+    assert cli.main(["diff", "a", "b", "--repeat-before", "alias"]) == 2
+    assert "independently filmed" in capsys.readouterr().err
+    assert not (_isolated / "_diffs").exists()
+
+
 # --- Unit tests (task 20.3) -------------------------------------------------------------------
 
 
@@ -229,11 +241,11 @@ def test_until_cameras_prints_the_scene_folder(
     video = _video(tmp_path)
     assert cli.main(["commit", str(video), "--name", "desk", "--until", "cameras"]) == 0
     out = capsys.readouterr().out.splitlines()
-    assert out == [
+    assert out[:2] == [
         f"cameras done: {(_isolated / 'desk' / 'scene').absolute()}",
         f"report: {_isolated / 'desk' / 'report.json'}",
-        ADVICE_UPWARD,
     ]
+    assert len(out) == 3 and "frames were solved" in out[2] and out[2].endswith(ADVICE_UPWARD)
 
 
 def test_a_stage_error_prints_stage_description_and_advice(
@@ -261,6 +273,80 @@ def test_ready_to_train_exits_3_without_modal(
     assert "ready to train" in out and "REVENANT_APPROVED_SPEND=1 uv run revenant commit" in out
 
 
+def test_preset_is_recorded_and_kept_in_the_continue_command(
+    tmp_path: Path, _isolated: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    video = _video(tmp_path)
+    argv = ["commit", str(video), "--name", "desk", "--preset", "quality", "--train-option", "holdout_every=8"]
+    assert cli.main(argv) == 3
+    out = capsys.readouterr().out
+    assert "--preset quality --train-option holdout_every=8" in out
+    report = json.loads((_isolated / "desk" / "report.json").read_text())
+    assert report["preset"] == "quality" and report["train_options"] == ["holdout_every=8"]
+    frames = json.loads((_isolated / "desk" / "reports" / "frames.json").read_text())
+    assert frames["settings"]["frame_cap"] == 200
+
+
+def test_default_preset_keeps_the_continue_command_short(
+    tmp_path: Path, _isolated: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["commit", str(_video(tmp_path)), "--name", "desk"]) == 3
+    assert "--preset" not in capsys.readouterr().out
+    assert json.loads((_isolated / "desk" / "report.json").read_text())["preset"] == "default"
+
+
+def test_unknown_preset_is_a_usage_error(tmp_path: Path, _isolated: Path) -> None:
+    assert cli.main(["commit", str(_video(tmp_path)), "--name", "desk", "--preset", "huge"]) == 2
+    assert not (_isolated / "desk").exists()
+
+
+def test_interrupted_remote_camera_download_preserves_video_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from infra.modal import client
+
+    video = _video(tmp_path / "input")
+    root = tmp_path / "outputs"
+    paths = cli.run_paths(root, "desk")
+    calls = []
+
+    def remote_cameras(clip: Path, name: str, sha: str, run_root: Path, frame_cap: int) -> tuple[int, list, list]:
+        report = json.loads(paths.report.read_text())
+        assert report["video_sha256"] == sha == cli.sha256_file(clip)
+        assert report["status"] is None and run_root == paths.root
+        calls.append(name)
+        if len(calls) == 1:
+            logs = run_root / "logs"
+            logs.mkdir()
+            (logs / "camera.log").write_text("partial download")
+            raise KeyboardInterrupt
+        return 0, [], []
+
+    monkeypatch.setattr(client, "remote_cameras", remote_cameras)
+    assert cli._remote_cameras(video, "desk", root, 150) == cli.EXIT_READY
+    assert not paths.root.exists()
+
+    monkeypatch.setattr(cli, "approved", lambda env: True)
+    with pytest.raises(KeyboardInterrupt):
+        cli._remote_cameras(video, "desk", root, 150)
+    assert cli._remote_cameras(video, "desk", root, 150) is None
+    assert calls == ["desk", "desk"]
+
+
+def test_remote_cameras_get_the_preset_frame_cap(
+    tmp_path: Path, _isolated: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[int] = []
+
+    def fake_remote(video: Path, name: str, root: Path, frame_cap: int) -> None:
+        seen.append(frame_cap)  # None: go on (the fakes then select the frames here)
+
+    monkeypatch.setattr(cli, "REMOTE_CAMERAS", True)
+    monkeypatch.setattr(cli, "_remote_cameras", fake_remote)
+    assert cli.main(["commit", str(_video(tmp_path)), "--name", "desk", "--preset", "fast"]) == 3
+    assert seen == [120]
+
+
 def test_real_tools_imports_neither_infra_nor_modal_until_the_factory_is_called() -> None:
     code = textwrap.dedent(
         """
@@ -277,3 +363,53 @@ def test_real_tools_imports_neither_infra_nor_modal_until_the_factory_is_called(
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=60)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "ok"
+
+
+# --- SIGTERM and SIGHUP stop Modal apps like Ctrl-C (docs/tasks.md, Risks: Modal capacity) ----
+
+
+@pytest.mark.skipif(not hasattr(cli.signal, "SIGHUP"), reason="POSIX signals")
+@pytest.mark.parametrize("name", ["SIGTERM", "SIGHUP"])
+def test_a_termination_signal_unwinds_like_ctrl_c(name: str) -> None:
+    sig = getattr(cli.signal, name)
+    before = cli.signal.getsignal(sig)
+    unwound = []
+
+    class FakeAppRun:  # stands for `modal_app.app.run()`, which stops the app on exit
+        def __enter__(self) -> None:
+            return None
+
+        def __exit__(self, *exc: object) -> None:
+            unwound.append(exc[0])
+
+    with pytest.raises(KeyboardInterrupt), cli._terminate_as_interrupt(True), FakeAppRun():
+        os.kill(os.getpid(), sig)
+    assert unwound == [KeyboardInterrupt]
+    assert cli.signal.getsignal(sig) == before
+
+
+def test_other_commands_keep_the_default_signal_handlers() -> None:
+    before = cli.signal.getsignal(cli.signal.SIGTERM)
+    with cli._terminate_as_interrupt(False):
+        assert cli.signal.getsignal(cli.signal.SIGTERM) == before
+
+
+@pytest.mark.parametrize("argv", [["commit", "clip.mov", "--name", "desk"], ["diff", "a", "b"]])
+def test_an_interrupted_paid_command_exits_130_with_advice(
+    argv: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def interrupted(args: object) -> int:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "_dispatch", interrupted)
+    assert cli.main(argv) == cli.EXIT_INTERRUPTED == 130
+    assert "run the same command again" in capsys.readouterr().err
+
+
+def test_an_interrupt_of_a_read_only_command_is_not_swallowed(monkeypatch: pytest.MonkeyPatch) -> None:
+    def interrupted(args: object) -> int:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "_dispatch", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        cli.main(["log"])

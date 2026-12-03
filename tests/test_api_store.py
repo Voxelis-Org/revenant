@@ -28,6 +28,7 @@ SUMMARY_KEYS = [
     "place",
     "status",
     "has_splat",
+    "has_view",
     "run_id",
     "started_at",
     "finished_at",
@@ -115,6 +116,7 @@ def test_create_place_adopts_completed_commits(tmp_path: Path) -> None:
         "place": "desk",
         "status": "completed",
         "has_splat": True,
+        "has_view": False,
         "run_id": "20261121-083315-a0a434",
         "started_at": "2026-11-21T08:33:15Z",
         "finished_at": "2026-11-21T08:39:33Z",
@@ -217,7 +219,8 @@ def test_add_commit_appends_a_pending_commit(tmp_path: Path) -> None:
         "place": "p",
         "status": "pending",
         "has_splat": False,
-        **dict.fromkeys(SUMMARY_KEYS[4:]),
+        "has_view": False,
+        **dict.fromkeys(SUMMARY_KEYS[5:]),
     }
     assert manifest(tmp_path, "p") == {"place": "p", "created_at": created["created_at"], "commits": ["base", "new-1"]}
     assert not (tmp_path / "new-1").exists()  # nothing is created for the commit itself
@@ -319,6 +322,7 @@ def test_read_place_lists_diffs_between_its_commits_in_manifest_order(tmp_path: 
         "seconds": 12.5,
         "has_ply": True,
         "counts": COUNTS,
+        "repeat_before": None,
     }
     assert detail["diffs"][2]["counts"] == dict.fromkeys(COUNTS)
     assert detail["diffs"][2]["reason"] == "poor alignment"
@@ -351,7 +355,14 @@ def test_concurrent_adds_lose_no_update(tmp_path: Path) -> None:
 
 
 def test_commit_summary_without_a_report_is_pending(tmp_path: Path) -> None:
-    pending = {"name": "c", "place": None, "status": "pending", "has_splat": False, **dict.fromkeys(SUMMARY_KEYS[4:])}
+    pending = {
+        "name": "c",
+        "place": None,
+        "status": "pending",
+        "has_splat": False,
+        "has_view": False,
+        **dict.fromkeys(SUMMARY_KEYS[5:]),
+    }
     assert store.commit_summary(tmp_path, "c") == pending  # no folder at all
     (tmp_path / "c" / "splat").mkdir(parents=True)
     (tmp_path / "c" / "splat" / "clean.ply").write_bytes(b"ply\n")
@@ -425,6 +436,29 @@ def test_commit_report_fills_reused_step_seconds(tmp_path: Path) -> None:
     (folder / "splat").mkdir()
     (folder / "splat" / "clean.ply").write_bytes(b"ply\n")
     assert store.commit_report(tmp_path, "c")["has_splat"] is True
+    assert store.commit_report(tmp_path, "c")["has_view"] is False
+
+
+def test_viewing_copies_are_offered_only_when_fresh_and_served(tmp_path: Path) -> None:
+    """T19: splat/clean.sog and the diff's .sog copies are served, and offered (has_view,
+    view_files) only when not older than their PLY."""
+    import os
+
+    make_commit(tmp_path, "c", splat=True)
+    ply = tmp_path / "c" / "splat" / "clean.ply"
+    sog = ply.with_suffix(".sog")
+    sog.write_bytes(b"PK")
+    assert store.commit_summary(tmp_path, "c")["has_view"] is True
+    assert store.commit_file(tmp_path, "c", "splat/clean.sog") == sog.resolve()
+    stamp = ply.stat().st_mtime_ns
+    os.utime(sog, ns=(stamp - 10**9, stamp - 10**9))  # a copy of an earlier splat
+    assert store.commit_report(tmp_path, "c")["has_view"] is False
+    d = make_diff(tmp_path, "a", "b", ply=True)
+    (d / "diff.sog").write_bytes(b"PK")
+    assert store.diff_report(tmp_path, "a", "b")["view_files"] == ["diff.sog"]
+    assert store.diff_file(tmp_path, "a", "b", "diff.sog") == (d / "diff.sog").resolve()
+    with pytest.raises(NotFound):
+        store.diff_file(tmp_path, "a", "b", "older_shown.sog")
 
 
 def test_diff_report_lists_the_check_sheets(tmp_path: Path) -> None:
@@ -611,8 +645,13 @@ def test_diff_summary_and_report(tmp_path: Path) -> None:
         "seconds": 12.5,
         "has_ply": True,
         "counts": COUNTS,
+        "repeat_before": None,
     }
-    assert store.diff_report(tmp_path, "a", "b") == {**json.loads((d / "report.json").read_text()), "views": []}
+    assert store.diff_report(tmp_path, "a", "b") == {
+        **json.loads((d / "report.json").read_text()),
+        "views": [],
+        "view_files": [],
+    }
     make_diff(tmp_path, "a", "c", status="no_diff", reason="too little overlap", counts={"added": 1})
     s = store.diff_summary(tmp_path, "a", "c")
     assert (s["status"], s["reason"], s["has_ply"]) == ("no_diff", "too little overlap", False)

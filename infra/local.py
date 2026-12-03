@@ -17,6 +17,7 @@ from pipeline.errors import UsageError
 from pipeline.fsutil import atomic_write_bytes, atomic_write_json, reset_dir, sha256_file
 from pipeline.paths import run_paths
 from pipeline.settings import CameraSettings, TrainSettings, settings_dict
+from pipeline.splat_view import view_copies
 from pipeline.tools import ColmapCli, FfmpegDecoder, FfprobeTool
 
 SETUP_ADVICE = "see docs/local.md and run `revenant doctor`"
@@ -112,7 +113,7 @@ def train(scene_dir: Path, out_ply: Path, settings: dict) -> dict:
             prior_info["used"] = "depth"
             if mode == "walls":
                 prior_info["walls"] = walls_for_scene(root)
-                if prior_info["walls"]["refined_patches"]:
+                if prior_info["walls"].get("changed_frames", prior_info["walls"]["refined_patches"]):
                     prior_info["used"] = "walls"
                 else:
                     prior_info["warning"] = "No wall patches passed the multi-view agreement check."
@@ -130,10 +131,25 @@ def _read_json(path: Path) -> dict:
 
 
 def local_diff(
-    older_root: Path, older_run: str, newer_root: Path, newer_run: str, out_dir: Path, redo_registration: bool = False
+    older_root: Path,
+    older_run: str,
+    newer_root: Path,
+    newer_run: str,
+    out_dir: Path,
+    redo_registration: bool = False,
+    *,
+    repeat_before: dict | None = None,
 ) -> dict:
     older = run_paths(older_root.parent, older_root.name)
     newer = run_paths(newer_root.parent, newer_root.name)
+    repeat = None
+    if repeat_before is not None:
+        from pipeline.paths import diff_dir
+
+        ref = diff_dir(older_root.parent, older_root.name, repeat_before["commit"]) / "_local"
+        if _read_json(ref / "placed.json").get("reg_id") != repeat_before["reg_id"]:
+            raise UsageError("The cached local repeat placement changed. Align the repeat capture again.")
+        repeat = ref / "placed"
     check_cuda()
     cache = out_dir / "_local"
     placed = cache / "placed"
@@ -189,7 +205,8 @@ def local_diff(
                     }
                     atomic_write_json(placed_file, meta)
             if meta:
-                result = compare(older_root, placed, stage)
+                options = {"repeat_before": repeat} if repeat is not None else {}
+                result = compare(older_root, placed, stage, **options)
             else:
                 reason = report["geometry"].get("warning", "")
                 result = {"ok": False, "reason": f"Could not match the older commit's geometry. {reason}", "counts": {}}
@@ -199,6 +216,11 @@ def local_diff(
                 os.replace(source, dest)
             else:
                 dest.unlink(missing_ok=True)
+        # SOG copies for the web viewer (T19) when splat-transform is installed; a PLY that is not
+        # there loses its old copy.
+        views = view_copies(out_dir, DIFF_SPLATS)
+        if result.get("ok"):
+            result["view_copies"] = views
         atomic_write_json(out_dir / "registration.json", reg)
         atomic_write_json(out_dir / "diff.json", result)
         if meta:

@@ -72,6 +72,7 @@ def test_local_steps_build_a_checked_scene_with_fakes_only(tmp_path: Path) -> No
     assert colmap.commands == [
         "feature_extractor",
         "sequential_matcher",
+        "sequential_matcher",
         "view_graph_calibrator",
         "global_mapper",
         "image_undistorter",

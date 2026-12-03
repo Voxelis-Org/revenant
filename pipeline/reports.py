@@ -93,6 +93,8 @@ class Report:
     finished_at: str | None = None
     capture_warning: str | None = None
     outside_capture_gaussians: int | None = None
+    preset: str | None = None  # `revenant commit --preset` (T11); None in reports from before it
+    train_options: list[str] = field(default_factory=list)  # `--train-option KEY=VALUE` as typed
 
 
 def new_step_report(step: str, simulated: bool, *, video_sha256: str = "") -> StepReport:
@@ -119,7 +121,7 @@ def finish_step_report(
     *,
     status: StepStatus,
     seconds: float,
-    error: StageError | Exception | None,
+    error: BaseException | None,
 ) -> StepReport:
     """Set the outcome. `success` never carries an error; `failed` always does."""
     if status not in ("success", "failed"):

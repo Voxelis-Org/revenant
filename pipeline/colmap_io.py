@@ -336,6 +336,22 @@ def read_model(folder: Path) -> ColmapModel:
     return decode_model(files, folder)
 
 
+def read_cameras(folder: Path) -> Cameras:
+    """Only `cameras.bin` of a model folder (for fingerprints that need no 3D points)."""
+    path = Path(folder) / CAMERAS_BIN
+    if not path.is_file():
+        raise ColmapFormatError(path, "file is missing")
+    return _decode_cameras(path.read_bytes(), path)
+
+
+def read_images(folder: Path) -> Images:
+    """Only `images.bin` of a model folder: names and poses in file order."""
+    path = Path(folder) / IMAGES_BIN
+    if not path.is_file():
+        raise ColmapFormatError(path, "file is missing")
+    return _decode_images(path.read_bytes(), path)
+
+
 def read_counts(folder: Path) -> ModelCounts:
     """Image and 3D point counts from the 8-byte headers of images.bin and points3D.bin."""
     counts = []
