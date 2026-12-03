@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -30,6 +31,7 @@ from pipeline.settings import FrameSettings
 from pipeline.splat_view import view_name
 from pipeline.tools import TrainCallResult
 
+DEPLOYED_APP_ENV = "REVENANT_MODAL_APP"  # set only inside the hosted site's job containers
 REQUEST_FILE = "request.json"  # the train settings a run was started with (see finished_training)
 
 
@@ -65,7 +67,7 @@ class ModalClient:
         geometry = _prepare_geometry(commit_name, run_id, settings.get("prior_mode", "none"))
         with _run_app(self._app.app):
             extra = {"prior_info": geometry} if geometry else {}
-            out = self._app.train.remote(commit_name, run_id, dict(settings), **extra)
+            out = _remote(self._app, "train").remote(commit_name, run_id, dict(settings), **extra)
         if not isinstance(out, dict) or not {"sha256", "report", "volume_path"} <= out.keys():
             raise RuntimeError("the Trainer returned no sha256, report and volume_path")
         if out["volume_path"] != expected:
@@ -100,9 +102,33 @@ class ModalClient:
         return ModalChildRunner(self._app, commit_name, run_id)
 
 
+def deployed_app() -> str | None:
+    """The deployed Modal app whose functions this process calls, or None for ephemeral runs.
+
+    The hosted site (infra/modal/site.py, docs/site.md) runs the CLI inside its own job container
+    and sets DEPLOYED_APP_ENV there: its functions are then looked up by name in that deployed app
+    instead of starting an ephemeral `app.run()` from inside Modal."""
+    name = os.environ.get(DEPLOYED_APP_ENV, "")
+    return name or None
+
+
+def _remote(module: object, name: str) -> object:
+    """`module.<name>`, or the function `name` of the deployed app when one is set."""
+    deployed = deployed_app()
+    if deployed is None:
+        return getattr(module, name)
+    import modal
+
+    return modal.Function.from_name(deployed, name)
+
+
 @contextmanager
 def _run_app(app: object) -> Iterator[None]:
-    """Let Modal disconnect on Ctrl-C and propagate the interrupt if its context suppresses it."""
+    """Let Modal disconnect on Ctrl-C and propagate the interrupt if its context suppresses it.
+    With a deployed app (see `deployed_app`) its functions already exist, so nothing is started."""
+    if deployed_app() is not None:
+        yield
+        return
     import modal
 
     interrupted = None
@@ -136,14 +162,14 @@ def _prepare_geometry(commit: str, run_id: str, mode: str, *, placed: bool = Fal
         from infra.modal import geometry
 
         with _run_app(geometry.app):
-            depth = geometry.depth_priors.remote(commit, run_id, placed)
+            depth = _remote(geometry, "depth_priors").remote(commit, run_id, placed)
             report["depth"] = depth
             if not depth["fitted_frames"]:
                 report["warning"] = "Depth priors did not fit the camera solve."
             else:
                 report["used"] = "depth"
                 if mode == "walls":
-                    walls = geometry.wall_priors.remote(commit, run_id, placed)
+                    walls = _remote(geometry, "wall_priors").remote(commit, run_id, placed)
                     report["walls"] = walls
                     if walls.get("changed_frames", walls["refined_patches"]):
                         report["used"] = "walls"
@@ -184,7 +210,7 @@ class ModalChildRunner:
             with app.runs_volume.batch_upload(force=True) as batch:
                 batch.put_file(str(local_report), str(self.remote / "report.json"))
         with _run_app(app.app):
-            out = app.child_step.remote(self.commit_name, self.run_id, step)
+            out = _remote(app, "child_step").remote(self.commit_name, self.run_id, step)
         if isinstance(out.get("report"), dict):
             atomic_write_json(run_root / "reports" / f"{step}.json", out["report"])
         code = int(out["exit_code"])
@@ -323,7 +349,7 @@ def remote_cameras(
         with volume.batch_upload(force=True) as batch:
             batch.put_file(str(video), str(remote / "video" / name))
         with _run_app(modal_app.app):
-            out = modal_app.cameras_step.remote(commit_name, job, name, frame_cap)
+            out = _remote(modal_app, "cameras_step").remote(commit_name, job, name, frame_cap)
         if int(out["exit_code"]) == 0:
             files = _cached_camera_files(volume, prefix, video_sha256, cap)
             if files is None:
@@ -436,7 +462,7 @@ def remote_diff(
     with _run_app(modal_app.app):
         if reuse is None:
             registration = dict(
-                modal_app.register_step.remote(newer, job),
+                _remote(modal_app, "register_step").remote(newer, job),
                 older_run=older_run,
                 newer_run=newer_run,
                 reg_id=secrets.token_hex(6),
@@ -473,15 +499,15 @@ def remote_diff(
                     placed = {"reg_id": registration["reg_id"], "settings": settings, "train": trained, "clean": None}
                     if trained is None:
                         extra = {"prior_info": geometry} if geometry else {}
-                        placed["train"] = modal_app.train_placed.remote(newer, job, settings, **extra)
+                        placed["train"] = _remote(modal_app, "train_placed").remote(newer, job, settings, **extra)
                         atomic_write_json(placed_file, json.loads(json.dumps(placed, default=str)))
-                    placed["clean"] = modal_app.clean_placed.remote(newer, job)
+                    placed["clean"] = _remote(modal_app, "clean_placed").remote(newer, job)
                     atomic_write_json(placed_file, json.loads(json.dumps(placed, default=str)))
                 options = {"repeat_before": repeat_before} if repeat_before is not None else {}
-                result = modal_app.diff_step.remote(older, older_run, newer, job, **options)
+                result = _remote(modal_app, "diff_step").remote(older, older_run, newer, job, **options)
                 if result.get("ok"):  # SOG copies for the web viewer (T19), on the CPU clean image
                     try:
-                        result["view_copies"] = modal_app.diff_view_copies.remote(newer, job)
+                        result["view_copies"] = _remote(modal_app, "diff_view_copies").remote(newer, job)
                     except Exception as exc:  # optional: the diff stands without them
                         result["view_copies"] = {"error": f"{type(exc).__name__}: {exc}"}
     atomic_write_json(out_dir / "diff.json", result)
@@ -506,7 +532,7 @@ def remote_render_views(older: str, older_run: str, newer: str, out_dir: Path, c
     from pipeline.paths import diff_job_id
 
     with _run_app(modal_app.app):
-        sheets = modal_app.render_views.remote(older, older_run, newer, diff_job_id(older), count)
+        sheets = _remote(modal_app, "render_views").remote(older, older_run, newer, diff_job_id(older), count)
     saved = []
     for name, data in sorted(sheets.items()):
         if not _SAFE_NAME.fullmatch(name):

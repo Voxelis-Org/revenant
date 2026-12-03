@@ -28,7 +28,13 @@ async function errorFrom(res) {
   } catch {
     // not JSON: keep the status line
   }
+  if (res.status === 401) signIn(); // the hosted site (docs/site.md): the session ended
   return new ApiError(res.status, code, message);
+}
+
+/** On the hosted site, go to its sign-in page and come back here afterwards. */
+export function signIn() {
+  location.assign(`/signin?next=${encodeURIComponent(location.pathname + location.search)}`);
 }
 
 /** GET a JSON answer; throws ApiError on an error status. */

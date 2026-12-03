@@ -107,7 +107,14 @@ def test_stage_demo_copies_only_the_reviewed_files(tmp_path: Path) -> None:
         "demo.css",
         "favicon.ico",
         "favicon.svg",
+        "home.css",
+        "home.js",
         "index.html",
+        "live/after.sog",
+        "live/before.sog",
+        "live/diff.sog",
+        "live/regions.json",
+        "live/scene.json",
     ]
     (tmp_path / "busy").mkdir()
     (tmp_path / "busy" / "x").write_text("x")
@@ -232,3 +239,57 @@ def test_regions_json_labels_only_the_known_run(script) -> None:
     assert [r["label"] for r in known["regions"]] == [r["label"] for r in diff["regions"]]
     other = script.regions_json("room-a", "room-b", {"counts": counts})
     assert [r["label"] for r in other["regions"]] == ["Removed object"] * 3 + ["Added object"]
+
+
+# --- the homepage's desk diff (web/demo/index.html, home.js, live/) ------------------------------
+
+HOME = REPO / "web" / "demo"
+ROOM = HOME / "live"
+
+
+def test_homepage_import_map_is_allowed_by_the_cloudflare_csp() -> None:
+    html = (HOME / "index.html").read_text()
+    body = re.search(r'<script type="importmap">(.*?)</script>', html, re.S)
+    assert body is not None
+    digest = base64.b64encode(hashlib.sha256(body.group(1).encode()).digest()).decode()
+    headers = (REPO / "deploy" / "cloudflare" / "_headers").read_text()
+    assert f"'sha256-{digest}'" in headers  # editing the homepage's import map needs a new hash here
+
+
+def test_homepage_viewer_loads_only_relative_room_files() -> None:
+    js = (HOME / "home.js").read_text()
+    assert 'const ROOM = "./live/";' in js
+    assert 'from "./3d/navigation.js"' in js
+    assert not re.search(r"""fetch\(\s*["'`]/""", js)
+    scene = json.loads((ROOM / "scene.json").read_text())
+    assert set(scene["files"]) == {"diff", "before", "after"}
+    for entry in scene["files"].values():
+        path = ROOM / entry["file"]
+        assert path.stat().st_size == entry["bytes"]
+        assert path.read_bytes()[:2] == b"PK"  # SOG is a ZIP of meta.json and WebP images
+    # Cloudflare serves files up to 25 MiB; the diff layer loads first, the other two on request
+    assert all(e["bytes"] < 25 << 20 for e in scene["files"].values())
+
+
+def test_room_scene_and_regions_are_consistent() -> None:
+    scene = json.loads((ROOM / "scene.json").read_text())
+    assert scene["run"]["older"] == "desk-a-20261204" and scene["run"]["newer"] == "desk-b-20261204"
+    assert abs(np.linalg.norm(scene["up"]) - 1) < 1e-3
+    assert [v["label"] for v in scene["viewpoints"]][0] == "Whole drawer"
+    assert len(scene["track"]) >= 20 and all(len(s["p"]) == len(s["look"]) == 3 for s in scene["track"])
+    regions = json.loads((ROOM / "regions.json").read_text())["regions"]
+    counts = scene["run"]["region_counts"]
+    assert sum(r["kind"] == "removed" for r in regions) == counts["removed"]
+    assert sum(r["kind"] == "added" for r in regions) == counts["added"]
+    named = {r["label"] for r in regions if r["named"]}
+    assert named == {"MOTI box", "Oil bottle", "Booklet", "Face-wash box (moved)"}
+    for r in regions:
+        assert all(lo <= c <= hi for lo, c, hi in zip(r["box_min"], r["centre"], r["box_max"], strict=True))
+        if not r["named"]:
+            assert r["label"].startswith("Unidentified")
+
+
+def test_homepage_copy_names_the_run_and_its_limits() -> None:
+    html = (HOME / "index.html").read_text()
+    for phrase in ("ap-6ThrTnnq4rNFtTBm7jGnYu", "December 4, 2026", "desk-a-20261204", "unidentified"):
+        assert phrase in html, phrase

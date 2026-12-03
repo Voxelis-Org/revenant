@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Revenant · Sign in</title>
+<link rel="icon" href="/demo/favicon.ico" sizes="32x32">
+<link rel="icon" href="/demo/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/demo/apple-touch-icon.png">
+<link rel="stylesheet" href="/site/site.css">
+<script type="module" src="/site/signin.js"></script>
+</head>
+<body>
+<main class="card">
+  <a class="wordmark" href="https://revenant.voxelis.in/"><img class="mark" src="/demo/favicon.svg" alt="" aria-hidden="true" width="28" height="28">Revenant</a>
+  <p class="lede">Upload two videos of a place and see what changed, in 3D.</p>
+
+  <div class="tabs" role="tablist" aria-label="Account">
+    <button type="button" role="tab" id="tab-signin" aria-controls="form-signin" aria-selected="true">Sign in</button>
+    <button type="button" role="tab" id="tab-signup" aria-controls="form-signup" aria-selected="false">Create account</button>
+  </div>
+
+  <form id="form-signin" role="tabpanel" aria-labelledby="tab-signin" novalidate>
+    <label>Email <input name="email" type="email" autocomplete="email" required></label>
+    <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+    <button type="submit" class="primary">Sign in</button>
+  </form>
+
+  <form id="form-signup" role="tabpanel" aria-labelledby="tab-signup" hidden novalidate>
+    <label>Name <input name="name" autocomplete="name" maxlength="80"></label>
+    <label>Email <input name="email" type="email" autocomplete="email" required></label>
+    <label>Password <span class="hint">at least 10 characters</span>
+      <input name="password" type="password" autocomplete="new-password" minlength="10" required></label>
+    <button type="submit" class="primary">Create account</button>
+    <p class="note" id="signup-note">New accounts can look around at once. An admin approves an account before it can
+      upload videos, because every reconstruction runs on paid cloud GPUs.</p>
+  </form>
+
+  <p class="message" id="message" role="alert" hidden></p>
+  <p class="foot"><a href="https://revenant.voxelis.in/">How Revenant works</a> · <a href="https://github.com/Voxelis-Org/revenant">Source</a></p>
+</main>
+</body>
+</html>
