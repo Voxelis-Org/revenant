@@ -202,7 +202,39 @@ function diffChip(d, { plain = false } = {}) {
   return plain ? h("span", props, kids) : h("a", { ...props, href: href.diff(d.older, d.newer) }, kids);
 }
 
+/** The hosted site's account line (docs/site.md): who is signed in, and a Sign out button. */
+function showAccount(site) {
+  let el = document.getElementById("account");
+  if (!site) return el?.remove();
+  if (!el) {
+    el = h("div", { class: "account", id: "account" });
+    serverStateEl.after(el);
+  }
+  const { account } = site;
+  const signOut = async () => {
+    try {
+      await fetch("/auth/logout", { method: "POST", headers: { "X-Revenant": "1" }, credentials: "same-origin" });
+    } finally {
+      location.assign("/signin");
+    }
+  };
+  fill(
+    el,
+    h("span", { class: "who", title: account.email }, account.name || account.email),
+    account.admin ? h("a", { href: "/admin" }, "Accounts") : null,
+    h("button", { type: "button", class: "link", onclick: signOut }, "Sign out"),
+  );
+}
+
 function showServerState(health) {
+  showAccount(health.site);
+  if (health.site) {
+    const { site } = health;
+    serverStateEl.className = `server-state ${site.refusal ? "off" : "on"}`;
+    serverStateEl.textContent = site.refusal ? "Awaiting approval" : `${num(health.jobs_left)} of ${num(site.daily_jobs)} jobs left today`;
+    serverStateEl.title = site.refusal || "Uploads and diffs run on Modal's cloud GPUs.";
+    return;
+  }
   if (health.backend === "local") {
     serverStateEl.className = "server-state on";
     serverStateEl.textContent = health.jobs_left == null ? "Local GPU" : `Local GPU, ${num(health.jobs_left)} jobs left`;
@@ -236,6 +268,10 @@ async function jobRefusal(c, size = 0) {
   showServerState(health);
   if (isNum(health.max_upload_bytes) && size > health.max_upload_bytes) {
     return `The video is ${bytes(size)}; this server takes at most ${bytes(health.max_upload_bytes)}.`;
+  }
+  if (health.site && health.site.refusal) return `Your account cannot start jobs yet: ${health.site.refusal}.`;
+  if (health.site && health.jobs_left === 0) {
+    return `This account has started its ${num(health.site.daily_jobs)} jobs for the last 24 hours. Try again later.`;
   }
   if (health.backend !== "local" && !health.spend_approved) {
     return ["This server does not accept paid jobs. To allow them, start the server with ", h("code", {}, SPEND_COMMAND), "."];

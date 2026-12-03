@@ -101,7 +101,7 @@ def world_up(world_to_cam: np.ndarray) -> np.ndarray:
     return g if g @ up.sum(axis=0) >= 0 else -g
 
 
-def cameras_json(older_root: Path, regions: list[dict]) -> dict:
+def cameras_json(older_root: Path, regions: list[dict], viewpoints: tuple = VIEWPOINTS) -> dict:
     """The world up and real camera poses of the older commit's solve, in the splats' frame (the
     diff is in the older commit's frame; older_shown.ply is that commit's own clean.ply). Each
     viewpoint looks where its camera looked, with the orbit pivot on the view axis at the depth
@@ -112,7 +112,7 @@ def cameras_json(older_root: Path, regions: list[dict]) -> dict:
     roll = np.degrees(np.abs(np.arcsin(np.clip(scene.world_to_cam[:, 0, :3] @ up, -1, 1))))
     middle = np.mean([r["centre"] for r in regions], axis=0) if regions else np.zeros(3)
     out = []
-    for name, label in VIEWPOINTS:
+    for name, label in viewpoints:
         if name not in scene.names:
             continue
         i = scene.names.index(name)

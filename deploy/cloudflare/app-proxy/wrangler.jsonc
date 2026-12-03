@@ -1,0 +1,10 @@
+// The `revenant-app` Worker: app.revenant.voxelis.in -> the hosted site on Modal (worker.js, docs/site.md).
+// Deploy after the Modal app is live: npx wrangler@4.169.1 deploy --config deploy/cloudflare/app-proxy/wrangler.jsonc
+// REVENANT_UPSTREAM is the host Modal prints for the site's `web` function; check it after the first deploy.
+{
+  "name": "revenant-app",
+  "main": "worker.js",
+  "compatibility_date": "2026-11-01",
+  "routes": [{ "pattern": "app.revenant.voxelis.in", "custom_domain": true }],
+  "vars": { "REVENANT_UPSTREAM": "joshiaarsh4311alt--revenant.us-east.modal.run" }
+}

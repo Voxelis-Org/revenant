@@ -331,8 +331,17 @@ class App:
     """The WSGI callable. Thread-safe: store writes take the store's lock, the JobQueue its own,
     and the names of uploads in progress sit behind `_lock`."""
 
-    def __init__(self, root: Path, jobs: Any, *, max_upload_bytes: int = 2 << 30, web_dir: Path | None = None):
+    def __init__(
+        self,
+        root: Path,
+        jobs: Any,
+        *,
+        max_upload_bytes: int = 2 << 30,
+        web_dir: Path | None = None,
+        check_host: bool = True,
+    ):
         self.root = Path(root)
+        self.check_host = check_host  # False only behind the hosted site's sign-in (api/site.py)
         self.jobs = jobs
         self.max_upload_bytes = max_upload_bytes
         self.web_dir = Path(web_dir) if web_dir is not None else None
@@ -357,7 +366,7 @@ class App:
 
     def handle(self, environ: dict) -> Response:
         method = str(environ.get("REQUEST_METHOD") or "GET").upper()
-        if not host_allowed(environ):
+        if self.check_host and not host_allowed(environ):
             raise Forbidden("the Host header must be 127.0.0.1, localhost or [::1]")
         if method in WRITE_METHODS and str(environ.get("HTTP_X_REVENANT") or "").strip() != "1":
             raise Forbidden(f"{method} requests need the header X-Revenant: 1")
@@ -393,6 +402,7 @@ class App:
                 "spend_approved": bool(self.jobs.approved),
                 "jobs_left": self.jobs.jobs_left(),
                 "max_upload_bytes": self.max_upload_bytes,
+                **({"site": site} if (site := getattr(self.jobs, "site_info", None)) is not None else {}),
             }
         )
 
@@ -607,6 +617,14 @@ def log_error(environ: Mapping[str, Any]) -> None:
         pass
 
 
-def make_app(root: Path, jobs: Any, *, max_upload_bytes: int = 2 << 30, web_dir: Path | None = None) -> App:
-    """The WSGI callable serving docs/api.md over `root` (the outputs folder) and the JobQueue `jobs`."""
-    return App(root, jobs, max_upload_bytes=max_upload_bytes, web_dir=web_dir)
+def make_app(
+    root: Path,
+    jobs: Any,
+    *,
+    max_upload_bytes: int = 2 << 30,
+    web_dir: Path | None = None,
+    check_host: bool = True,
+) -> App:
+    """The WSGI callable serving docs/api.md over `root` (the outputs folder) and the JobQueue `jobs`.
+    `check_host=False` is for the hosted site only, which signs every request in first."""
+    return App(root, jobs, max_upload_bytes=max_upload_bytes, web_dir=web_dir, check_host=check_host)

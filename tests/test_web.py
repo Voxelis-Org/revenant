@@ -143,9 +143,18 @@ def test_demo_and_its_local_resources_are_served(app) -> None:
     assert status == 200 and headers["Content-Type"].startswith("text/html")
     page = Page()
     page.feed(body.decode("utf-8"))
-    assert [script.get("src") for script in page.scripts] == []  # a static page; the 3D view is its own page
+    # the homepage draws the desk diff with Spark (home.js), with the web app's import map
+    assert [script.get("src") for script in page.scripts if script.get("src")] == ["./home.js"]
+    assert json.loads(page.import_maps[0])["imports"] == IMPORT_MAP
     hrefs = {link.get("href") for link in page.links}
-    assert hrefs == {"./demo.css", "./favicon.ico", "./favicon.svg", "./apple-touch-icon.png"}
+    assert hrefs == {
+        "./demo.css",
+        "./home.css",
+        "./3d/navigation.css",
+        "./favicon.ico",
+        "./favicon.svg",
+        "./apple-touch-icon.png",
+    }
     for href in hrefs:
         assert get(app, "/demo/" + href.removeprefix("./"))[0] == 200, href
     status, headers, _ = get(app, "/demo/favicon.svg")
@@ -167,6 +176,8 @@ def test_demo_ships_only_reviewed_media() -> None:
         if p.suffix.lower() in {".webp", ".png", ".jpg", ".jpeg", ".splat", ".ply", ".mp4"}
     )
     assert media == ["3d/assets/desk-diff-redacted.splat", "apple-touch-icon.png", "assets/desk-diff-redacted.jpg"]
+    # the desk diff's SOG viewing copies (scripts/export_home_demo.py)
+    assert sorted(p.name for p in demo.rglob("*.sog")) == ["after.sog", "before.sog", "diff.sog"]
 
 
 def test_logo_and_favicons_on_every_page() -> None:

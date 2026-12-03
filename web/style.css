@@ -129,6 +129,19 @@ h1, h2 { text-wrap: balance; }
 .server-state.down { color: var(--bad); }
 .server-state.down::before { background: var(--bad); }
 
+/* the hosted site's account line (docs/site.md); absent on a local server */
+.account {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--dim);
+}
+.account .who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: auto; }
+.account .link { padding: 0; border: 0; background: none; color: var(--accent-ink); font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+
 .route { padding: 14px 18px 36px; }
 
 .page-head h1 {

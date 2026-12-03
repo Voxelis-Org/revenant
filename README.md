@@ -104,4 +104,4 @@ Revenant decodes video with FFmpeg, selects frames, reconstructs camera poses wi
 
 For Kiroween's **Frankenstein** category, Revenant stitches those tools into one workflow for comparing a place over time. The repo records the Kiro development process in its [requirements](.kiro/specs/commit-pipeline/requirements.md), [task plan](.kiro/specs/commit-pipeline/tasks.md), a second spec for [reading history](.kiro/specs/place-history/), [steering](.kiro/steering/), [hooks](.kiro/hooks/), an [MCP config](.kiro/settings/mcp.json), and a [power](powers/revenant/). [Submission notes and Kiro writeup](docs/kiroween-submission.md)
 
-Run `scripts/check.sh` for Ruff and the CPU test suite. [HTTP API](docs/api.md) · [Development log](docs/devlog.md) · [MIT license](LICENSE)
+The hosted site with sign-up and uploads runs on Modal; see [docs/site.md](docs/site.md) (not deployed yet). Run `scripts/check.sh` for Ruff and the CPU test suite. [HTTP API](docs/api.md) · [Development log](docs/devlog.md) · [MIT license](LICENSE)

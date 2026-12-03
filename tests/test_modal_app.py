@@ -54,7 +54,12 @@ def _run_without_approval(body: str) -> dict:
     return json.loads(out.stdout.strip().splitlines()[-1])
 
 
-@pytest.mark.parametrize("body", [IMPORT_APP, CONSTRUCT_CLIENT], ids=["import_app", "construct_client"])
+IMPORT_SITE = "import infra.modal.site"
+
+
+@pytest.mark.parametrize(
+    "body", [IMPORT_APP, CONSTRUCT_CLIENT, IMPORT_SITE], ids=["import_app", "construct_client", "import_site"]
+)
 def test_gate_refuses_without_approval(body: str) -> None:
     result = _run_without_approval(body)
     assert result["raised"] == "SpendNotApproved"
@@ -170,3 +175,31 @@ def test_gsplat_install_line() -> None:
     assert "--require-hashes" in line
     assert "--no-binary gsplat" in line
     assert "--no-deps" in line
+
+
+# --- the hosted site (infra/modal/site.py, docs/site.md) ---------------------------------------
+
+SITE = REPO / "infra" / "modal" / "site.py"
+
+
+def test_site_gate_comes_before_import_modal_and_never_bakes_in_spend() -> None:
+    source = SITE.read_text()
+    body = ast.parse(source).body
+    gate = _gate_index(body)
+    assert [ast.unparse(s) for s in body[gate].body] == ["require_approved(os.environ)"]
+    assert _is_import_of(body[gate + 1], "modal")
+    # The spend variable reaches only the job's own environment (run_job), never an image or a secret.
+    site_env = next(n for n in body if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "SITE_ENV")
+    assert "SPEND" not in ast.unparse(site_env.value)
+    assert source.count('ENV_VAR: "1"') == 1
+
+
+def test_site_web_function_is_one_small_container() -> None:
+    tree = ast.parse(SITE.read_text())
+    web = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "web")
+    function = next(d for d in web.decorator_list if ast.unparse(d).startswith("app.function"))
+    kwargs = {k.arg: ast.unparse(k.value) for k in function.keywords}
+    assert kwargs["max_containers"] == "1" and "gpu" not in kwargs
+    run_job = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "run_job")
+    job = {k.arg: ast.unparse(k.value) for k in run_job.decorator_list[0].keywords}
+    assert job["retries"] == "0" and "gpu" not in job

@@ -4,87 +4,278 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <meta name="description" content="Revenant turns phone videos into a version history for a physical place. Explore a real spatial diff.">
+  <meta name="description" content="Revenant turns phone videos of a place into a version history. Explore a real 3D diff of a desk drawer filmed twice.">
   <title>Revenant · Git for places</title>
   <link rel="icon" href="./favicon.ico" sizes="32x32">
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="./apple-touch-icon.png">
   <link rel="stylesheet" href="./demo.css">
+  <link rel="stylesheet" href="./home.css">
+  <link rel="stylesheet" href="./3d/navigation.css">
+  <script type="importmap">
+  { "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/",
+    "@sparkjsdev/spark": "https://cdn.jsdelivr.net/npm/@sparkjsdev/spark@2.4.0/dist/spark.module.min.js"
+  } }
+  </script>
+  <script type="module" src="./home.js"></script>
 </head>
 <body>
   <header class="site-header">
     <div class="wrap header-inner">
       <a class="wordmark" href="./index.html"><img class="mark" src="./favicon.svg" alt="" aria-hidden="true" width="28" height="28">Revenant</a>
       <nav aria-label="About Revenant">
-        <a href="#method">How it works</a>
+        <a href="#pipeline">How it works</a>
+        <a href="#splats">Gaussian splats</a>
+        <a href="#kiro">Built with Kiro</a>
+        <a href="#uses">Uses</a>
         <a href="https://github.com/Voxelis-Org/revenant">Source <span aria-hidden="true">↗</span></a>
+        <a class="nav-cta" href="https://app.revenant.voxelis.in/signin">Sign in</a>
       </nav>
     </div>
   </header>
 
-  <main class="wrap">
-    <section class="intro" aria-labelledby="title">
+  <main>
+    <section class="wrap intro" aria-labelledby="title">
       <h1 id="title">Git for places<span>.</span></h1>
-      <p>Film a space twice. Revenant aligns the two 3D captures and shows what changed in the place itself. Inspect a real run below.</p>
+      <p>Film a place twice with your phone. Revenant rebuilds each video as a 3D Gaussian splat, lines the two up and shows what changed. This is a real desk drawer, filmed twice and rebuilt with the current pipeline. Explore it below.</p>
     </section>
 
-    <section class="comparison" aria-labelledby="scene-title">
-      <figure class="view">
-        <div class="view-top">
-          <h2 id="scene-title">The desk drawer</h2>
-          <span class="run-label">test2-a <span aria-hidden="true">→</span> test2-b</span>
+    <section class="wrap room" aria-labelledby="room-title">
+      <div class="room-stage" id="stage" aria-label="3D view of the desk drawer diff">
+        <div class="room-canvas" id="canvas-host"></div>
+        <div class="layers" role="group" aria-label="Show">
+          <button type="button" data-layer="diff" aria-pressed="true">Diff</button>
+          <button type="button" data-layer="before" aria-pressed="false">Before</button>
+          <button type="button" data-layer="after" aria-pressed="false">After</button>
         </div>
-        <div class="image-well">
-          <img src="./assets/desk-diff-redacted.jpg" fetchpriority="high"
-               alt="An overhead view of the 3D desk diff. Red highlights places where objects were removed.">
-          <span class="image-label" aria-hidden="true">Diff · Overhead view</span>
+        <div class="room-status" id="status" role="status" aria-live="polite">
+          <p id="status-text">Starting the 3D view …</p>
+          <div class="progress"><span id="progress-bar"></span></div>
         </div>
-      </figure>
+        <div class="room-notice" id="notice" role="alert" hidden>
+          <p id="notice-text"></p>
+          <button type="button" id="retry">Retry</button>
+        </div>
+        <p class="room-hint">
+          <span class="hint-fine">Drag to orbit · scroll to zoom · <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> to fly, <kbd>Q</kbd> <kbd>E</kbd> down and up</span>
+          <span class="hint-touch">Drag to orbit · pinch to zoom · switch to Walk for arrows</span>
+        </p>
+      </div>
 
-      <div class="inspect">
-        <a class="launch-view" href="./3d/index.html">Explore in 3D <span aria-hidden="true">↗</span></a>
-        <p class="launch-hint">Orbit the model or jump straight to the locations the comparison flagged.</p>
+      <aside class="room-panel" aria-labelledby="room-title">
+        <p class="eyebrow">Real run · two phone videos</p>
+        <h2 id="room-title">The desk drawer, before and after</h2>
+        <p class="note">Between the two videos an oil bottle, the red MOTI box and a booklet were taken out of the drawer, and the face-wash box was moved. Red marks what left, green what arrived.</p>
 
-        <dl class="legend" aria-label="Diff colors">
-          <div><dt><i class="removed"></i> Removed</dt><dd>Surface seen in the first capture and found gone in the second.</dd></div>
-          <div><dt><i class="added"></i> Added</dt><dd>Surface found only in the newer capture.</dd></div>
-          <div><dt><i class="unfilmed"></i> Unfilmed</dt><dd>Too little coverage to judge what happened.</dd></div>
+        <dl class="legend" aria-label="Diff colours">
+          <div><dt><i class="removed"></i> Removed</dt><dd>In the first video, gone in the second. Solid red where it stood.</dd></div>
+          <div><dt><i class="added"></i> Added</dt><dd>Only in the second video.</dd></div>
+          <div><dt><i class="unfilmed"></i> Unfilmed</dt><dd>The second video never looked there, so nothing is claimed.</dd></div>
         </dl>
+
+        <h3>Jump to a view</h3>
+        <div class="chips" id="viewpoints"></div>
+
+        <h3>What changed</h3>
+        <ol class="regions" id="regions"></ol>
+        <details class="more-regions">
+          <summary id="more-summary">Other flagged regions</summary>
+          <ol class="regions" id="regions-more"></ol>
+        </details>
+      </aside>
+    </section>
+
+    <section class="wrap facts" aria-labelledby="facts-title">
+      <h2 id="facts-title" class="sr">What this run measured</h2>
+      <dl class="stats" id="stats">
+        <div><dt>Camera frames solved</dt><dd data-stat="views">141 + 102</dd></div>
+        <div><dt>Gaussians in each splat</dt><dd data-stat="gaussians">887,990 / 907,201</dd></div>
+        <div><dt>Older surface seen again</dt><dd data-stat="seen">96.6 %</dd></div>
+        <div><dt>Judged surface unchanged</dt><dd data-stat="same">77.5 %</dd></div>
+        <div><dt>Diff run time</dt><dd data-stat="seconds">28 min 22 s</dd></div>
+      </dl>
+      <p class="caveat">Measured on Modal on December 4, 2026 (diff app <code>ap-6ThrTnnq4rNFtTBm7jGnYu</code>, commits <code>desk-a-20261204</code> and <code>desk-b-20261204</code>, both trained with wall priors). This run used a development build that also admitted smaller changes (groups from 150 Gaussians); that option is not in the released pipeline yet. The diff time includes training the second video again in the first video's frame on an H100. Two smaller regions show no object that clearly changed, so they are listed as unidentified. The web copies are compressed SOG files with base colours only.</p>
+    </section>
+
+    <section class="wrap band cta" aria-labelledby="cta-title">
+      <div>
+        <h2 id="cta-title">Diff your own place</h2>
+        <p>Create an account, upload two videos of the same place and Revenant runs the whole pipeline on Modal's cloud GPUs. You get both 3D captures and the diff in your browser. New accounts are approved by hand, because every run uses paid GPUs.</p>
+      </div>
+      <div class="cta-actions">
+        <a class="launch-view" href="https://app.revenant.voxelis.in/signup">Create an account</a>
+        <a class="ghost" href="https://app.revenant.voxelis.in/signin">Sign in</a>
       </div>
     </section>
 
-    <section class="evidence" aria-labelledby="evidence-title">
-      <div>
-        <h2 id="evidence-title">What the run found</h2>
-        <p>In two phone videos of the same desk drawer, the diff picked out three removed regions. The oil bottle, red box and booklet are visibly absent in the second capture.</p>
-        <p>The coverage check marked 5,835 splats from the older model as unfilmed.</p>
+    <section class="wrap band" id="pipeline" aria-labelledby="pipeline-title">
+      <header class="band-head">
+        <p class="eyebrow">How it works</p>
+        <h2 id="pipeline-title">From a phone video to a 3D diff</h2>
+        <p>Each video becomes a <em>commit</em>: a set of solved cameras and a trained, cleaned Gaussian splat. The first commit of a place is its base. Every later commit is aligned into the base's coordinate frame and compared surface by surface.</p>
+      </header>
+      <ol class="steps">
+        <li>
+          <h3>Probe and pick frames</h3>
+          <p>FFmpeg reads the clip's duration, size, frame rate and rotation, and refuses clips over the length limit. Every frame is scored at 320 px by the variance of its Laplacian, a sharpness measure. The sharpest frame in each time window is kept, up to 150 frames. The kept frames are saved in colour and as histogram-equalised grey copies for matching.</p>
+        </li>
+        <li>
+          <h3>Solve the cameras</h3>
+          <p>COLMAP 4.2.1 finds SIFT features in the grey frames, matches each frame to its neighbours and to frames further along the path, and solves every camera's position, rotation and lens with its global mapper. It solves a second time, seeded with the focal lengths from the first solve, and falls back to the incremental mapper when the global one gives up. The result is undistorted into a pinhole scene.</p>
+        </li>
+        <li>
+          <h3>Check the solve</h3>
+          <p>Fast turns can leave stretches of the video that share almost no points with the rest. Trained together, they would put a second, floating copy of the room in the splat. Revenant keeps only the largest group of images tied by at least 30 shared points, and stops with capture advice when too few frames survive.</p>
+        </li>
+        <li>
+          <h3>Train the splat</h3>
+          <p>gsplat 1.5.3 trains on an H100 for 15,000 steps. Training starts from COLMAP's sparse points and uses the MCMC strategy with up to a million Gaussians. The loss is 0.8 × L1 plus 0.2 × (1 − SSIM) against each photo. Optional depth priors (MoGe-2) and a wall refinement add depth supervision on plain white walls, which photos alone leave blotchy.</p>
+        </li>
+        <li>
+          <h3>Clean and check</h3>
+          <p>Revenant drops non-finite, nearly transparent and isolated Gaussians, then those whose centres land inside fewer than two training frames. It refuses to remove more than 70 %. The cleaned PLY is validated, hashed and recorded in the commit's report. A compressed SOG copy is made for the web.</p>
+        </li>
+        <li>
+          <h3>Register the second visit</h3>
+          <p>The older commit's frames and all of the newer commit's frames go into one joint COLMAP solve. Two robust similarity fits map the joint frame onto each commit's own cameras. The diff runs only when at least 20 images of each commit join, 60 % of the cameras agree and the fit error stays under 2 % of the scene size. Otherwise both commits stay viewable, with the reason written out.</p>
+        </li>
+        <li>
+          <h3>Place the newer splat</h3>
+          <p>The newer video's frames are cut out of the joint solve, moved into the older frame with the joint-to-older similarity, and trained again there on an H100 with the older commit's geometry mode. A trimmed ICP pass on solid Gaussians then refines the alignment, and the result is flagged when that pass has to move the splat far.</p>
+        </li>
+        <li>
+          <h3>Compare surfaces</h3>
+          <p>Every Gaussian is projected into up to 150 views of each video and tested against rendered depth. It is <em>on the surface</em> when it sits within 2 % of its own render in two views. It is <em>gone</em> when the other video's render looks more than 5 % past it in at least 3 views and 70 % of the views that judged it. It is <em>unfilmed</em> when fewer than two of the other video's views saw it.</p>
+        </li>
+        <li>
+          <h3>Group and paint</h3>
+          <p>Gone Gaussians are grouped on a 400-cell grid, and a group needs 1,000 of them. Floaters are left out. The newer splat is drawn as filmed, with added parts tinted green, removed parts of the older splat in solid red and unfilmed parts grey. When less than half of the judged surface matches, there is no diff, only the reason.</p>
+        </li>
+      </ol>
+    </section>
+
+    <section class="wrap band split" id="splats" aria-labelledby="splats-title">
+      <header class="band-head">
+        <p class="eyebrow">The 3D format</p>
+        <h2 id="splats-title">What a Gaussian splat is</h2>
+      </header>
+      <div class="prose">
+        <p>A Gaussian splat stores a scene as a cloud of soft, coloured ellipsoids, often a million of them. Each one has a centre, a shape (three scales and a rotation, which together give a 3×3 covariance), an opacity, and a colour that can change with the viewing direction, stored as spherical-harmonic coefficients.</p>
+        <p>To draw a view, every ellipsoid is projected to a 2D ellipse on the screen, the ellipses are sorted by depth, and their colours are blended front to back with their opacities. The rendering is differentiable, so training is ordinary gradient descent. Revenant renders each training photo's camera, compares the result to the photo and nudges every Gaussian's position, shape, opacity and colour. The MCMC strategy moves faint Gaussians to where detail is missing and adds new ones up to the cap.</p>
+        <p>Splats suit change detection because they render like photos and also give depth from any camera. Revenant uses that depth to ask, for every Gaussian of the old visit, whether the new visit can see the surface behind where it stood. A mesh would lose thin and shiny objects. A point cloud cannot say what lies between its points.</p>
       </div>
-      <div>
-        <h3>What moved</h3>
-        <p>The face-wash box was moved a little between the videos. The diff marks it green where it now stands.</p>
+      <dl class="spec-list">
+        <div><dt>Per Gaussian</dt><dd>position · scale ×3 · rotation quaternion · opacity · colour (SH degree 3)</dd></div>
+        <div><dt>Training file</dt><dd>standard 3DGS PLY, about 220 MB for this desk</dd></div>
+        <div><dt>Web file</dt><dd>SOG: quantised WebP images in a ZIP, about 13 MB per layer here, base colours only</dd></div>
+        <div><dt>Viewer</dt><dd>Spark 2.4 on three.js 0.180</dd></div>
+        <div><dt>Units</dt><dd>the reconstruction's own, not metres</dd></div>
+      </dl>
+    </section>
+
+    <section class="wrap band" id="architecture" aria-labelledby="arch-title">
+      <header class="band-head">
+        <p class="eyebrow">Where it runs</p>
+        <h2 id="arch-title">The hosted app on Modal</h2>
+        <p>The web app and every heavy step run in Modal containers, the same setup as omnisplat.voxelis.in. Nothing heavy runs in the browser or on a laptop.</p>
+      </header>
+      <ol class="flow" aria-label="Request path">
+        <li><strong>Browser</strong><span>Sign-in, upload, 3D viewer (this page's Spark viewer)</span></li>
+        <li><strong>Web container</strong><span>0.5 CPU, one instance. Accounts, sessions, each account's places on a Modal Volume</span></li>
+        <li><strong>Job container</strong><span>One per upload or diff. Runs <code>revenant commit</code> or <code>revenant diff</code></span></li>
+        <li><strong>GPU and CPU functions</strong><span>COLMAP on 8 CPUs, training on an H100, depth renders and diff on an A10, SOG export on CPU</span></li>
+      </ol>
+      <p class="note">Accounts are approved by an admin before they can upload. Each one can start three jobs a day, the site runs at most four jobs at once, and uploads are capped at 95 MB (about a minute of 1080p video). Passwords are stored as scrypt hashes and sessions are signed, HTTP-only cookies.</p>
+    </section>
+
+    <section class="wrap band" id="kiro" aria-labelledby="kiro-title">
+      <header class="band-head">
+        <p class="eyebrow">How we built it</p>
+        <h2 id="kiro-title">Built with Kiro: specs, steering, hooks and MCP</h2>
+        <p>Revenant is a Kiroween 2026 Frankenstein entry: video decoding, camera solving, Gaussian splatting and change detection stitched into one tool. Kiro's agent worked from these files throughout the build. They kept the work testable and kept paid GPU runs under control.</p>
+      </header>
+      <div class="cards">
+        <article>
+          <h3>Specs</h3>
+          <p>Two specs in <code>.kiro/specs/</code>. <strong>commit-pipeline</strong> starts with requirements (capture limits, failure behaviour, a JSON report per step). Its design defines the file contracts and correctness properties, and its task list lands each stage with tests before the next stage depends on it. <strong>place-history</strong> adds <code>revenant log</code>, <code>show</code> and the MCP server.</p>
+        </article>
+        <article>
+          <h3>Steering</h3>
+          <p><code>product.md</code>, <code>tech.md</code> and <code>structure.md</code> are always loaded. They hold the git-for-places model, pinned versions, module layout and the rule that only real runs count as measured. <code>place-history.md</code> loads when the agent reads history and keeps "removed" and "unfilmed" apart. <code>shift-handoff.md</code> is a manual command that writes a handoff note.</p>
+        </article>
+        <article>
+          <h3>Hooks</h3>
+          <p>A pre-tool hook blocks <code>modal run</code> and <code>deploy</code> without spend approval and refuses writes that look like secrets. Others lint Python on save, run the CPU suite after each spec task, re-check the MCP contract on save, flag acceptance criteria no task covers, and log the start and end of each session.</p>
+        </article>
+        <article>
+          <h3>MCP server, power and skill</h3>
+          <p><code>revenant mcp</code> is a read-only MCP server started by <code>.kiro/settings/mcp.json</code>. Kiro's agent can list places, read a place's log, ask what changed and look at check sheets with each region numbered. <code>powers/revenant</code> packages the server with a <code>place-history</code> skill for other workspaces.</p>
+        </article>
+        <article>
+          <h3>Tests that run anywhere</h3>
+          <p>Every tool (FFmpeg, COLMAP, the GPU trainer, Modal) is injected, so pytest and Hypothesis run on a laptop CPU with fakes. Property tests check byte-exact COLMAP and PLY round trips. One found an empty-array crash in the trainer's final step before a paid GPU run hit it.</p>
+        </article>
+        <article>
+          <h3>A devlog of every run</h3>
+          <p>Each change adds one line to <code>docs/devlog.md</code>, marked measured, tested on CPU or not run, with the Modal app ids of paid runs. The numbers on this page come from those lines.</p>
+        </article>
       </div>
     </section>
 
-    <section class="evidence" id="method" aria-labelledby="method-title">
-      <div>
-        <h2 id="method-title">From video to spatial diff</h2>
-        <p>FFmpeg decodes the videos. Revenant selects frames, COLMAP solves the camera poses, and gsplat builds the 3D models. Revenant puts them in the same coordinate frame and uses rendered depth from both captures to test for changes.</p>
-        <p>Workshops and repair teams can use each capture as a commit, then revisit what changed across shifts.</p>
+    <section class="wrap band" id="uses" aria-labelledby="uses-title">
+      <header class="band-head">
+        <p class="eyebrow">Real-world applications</p>
+        <h2 id="uses-title">Where a diff of a place helps</h2>
+      </header>
+      <ul class="uses">
+        <li><h3>Shift handoffs</h3><p>Workshops, labs and repair bays film the bench at the end of a shift. The next shift sees which tool or part moved and where to look.</p></li>
+        <li><h3>Rental move-in and move-out</h3><p>A walk-through at check-in and check-out shows what left the flat or was added, as evidence both sides can open in a browser.</p></li>
+        <li><h3>Facility and safety rounds</h3><p>A weekly video of a plant room or corridor shows a missing extinguisher, a blocked exit or new clutter, with grey marking what the round missed.</p></li>
+        <li><h3>Retail shelves and stock rooms</h3><p>Compare a shelf against yesterday's capture to see gaps, moved items and new stock without counting by hand.</p></li>
+        <li><h3>Construction progress</h3><p>Successive captures of a site show what was built or removed between visits, in the same 3D frame.</p></li>
+        <li><h3>Insurance and incident records</h3><p>A capture before and after a burst pipe or break-in gives a 3D record of what was damaged or taken.</p></li>
+        <li><h3>Museums, archives and heritage sites</h3><p>Periodic captures of a display or a ruin show objects that moved and surfaces that changed.</p></li>
+        <li><h3>Home inventory</h3><p>Film each room once a year for a browsable record of what you own and where it was.</p></li>
+      </ul>
+    </section>
+
+    <section class="wrap band split" id="next" aria-labelledby="next-title">
+      <header class="band-head">
+        <p class="eyebrow">Future work</p>
+        <h2 id="next-title">What comes next</h2>
+      </header>
+      <ul class="next">
+        <li><strong>Named changes.</strong> Label each changed region with an open-vocabulary segmenter ("laptop", "pillow") instead of reading check sheets by hand.</li>
+        <li><strong>Fewer false marks.</strong> Tighter overlays on textured surfaces like the desk, and repeat captures as standard to cancel reconstruction noise.</li>
+        <li><strong>Real-world scale.</strong> Use phone LiDAR or ARKit poses so sizes come out in metres.</li>
+        <li><strong>Capture guidance on the phone.</strong> Warn while filming when a stretch is too fast or a wall was never seen, rather than after the upload.</li>
+        <li><strong>Timelines.</strong> Many commits of one place, with a "blame" view showing when an object first appeared or left.</li>
+        <li><strong>Faster turnaround.</strong> Warm GPU containers and shorter training for a first look in minutes.</li>
+        <li><strong>Sharing and teams.</strong> Read-only links to a diff, and places shared by a team.</li>
+        <li><strong>360° and LiDAR capture.</strong> Fewer passes for a full room.</li>
+      </ul>
+    </section>
+
+    <section class="wrap band split" aria-labelledby="desk-title">
+      <header class="band-head">
+        <p class="eyebrow">Earlier run</p>
+        <h2 id="desk-title">The same videos, November pipeline</h2>
+      </header>
+      <div class="prose">
+        <p>The first comparison of these two videos ran on November 21, 2026. It found the three removals (the oil bottle, the red MOTI box and the booklet) and marked the face-wash box green where it had been moved. That run kept 114 frames of the second video in the joint placement and trained without depth or wall priors.</p>
+        <p><a href="./3d/index.html">Open the November diff in 3D <span aria-hidden="true">↗</span></a></p>
       </div>
-      <div>
-        <h3>Run provenance</h3>
-        <dl class="provenance">
-          <div><dt>Before</dt><dd><code>20261121-083315-a0a434</code></dd></div>
-          <div><dt>After</dt><dd><code>20261120-181614-9ed048</code></dd></div>
-          <div><dt>Diff</dt><dd>Modal · November 21, 2026</dd></div>
-          <div><dt>Cameras</dt><dd><code>000087</code> and <code>000606</code></dd></div>
-        </dl>
-      </div>
+      <img class="desk-still" src="./assets/desk-diff-redacted.jpg" loading="lazy" width="800" height="448"
+           alt="An overhead view of the November desk diff. Red highlights places where objects were removed.">
     </section>
   </main>
+
   <footer class="wrap footer">
     <span>Revenant · Kiroween 2026 · Frankenstein</span>
-    <a href="https://github.com/Voxelis-Org/revenant#compare-your-own-captures">Run with your own footage <span aria-hidden="true">↗</span></a>
+    <span><a href="https://github.com/Voxelis-Org/revenant">Source on GitHub <span aria-hidden="true">↗</span></a> · <a href="https://app.revenant.voxelis.in/signup">Try it with your videos</a></span>
   </footer>
+  <noscript><p class="wrap noscript">The 3D view needs JavaScript. Everything else on this page works without it.</p></noscript>
 </body>
 </html>

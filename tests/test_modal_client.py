@@ -543,3 +543,24 @@ def test_a_diff_that_stopped_after_its_placed_training_only_cleans_again(
     client.remote_diff(older, RUN_ID, newer, RUN_ID, output)  # finished: neither runs again
     assert len(stubs.module.train_placed.calls) == 1 and len(stubs.module.clean_placed.calls) == 1
     assert len(stubs.module.diff_step.calls) == 2
+
+
+def test_a_deployed_app_is_called_by_name_without_an_ephemeral_run(
+    stubs: types.SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The hosted site's job containers (infra/modal/site.py) call the deployed functions by name."""
+    looked_up: list[tuple[str, str]] = []
+    deployed = StubFunction({"sha256": "f" * 64, "report": {"steps": 1}, "volume_path": REMOTE})
+
+    class Function:
+        @staticmethod
+        def from_name(app_name: str, name: str) -> StubFunction:
+            looked_up.append((app_name, name))
+            return deployed
+
+    sys.modules["modal"].Function = Function  # type: ignore[attr-defined]
+    monkeypatch.setenv("REVENANT_MODAL_APP", "revenant-site")
+    _client().train(COMMIT, RUN_ID, {"steps": 1})
+    assert looked_up == [("revenant-site", "train")]
+    assert deployed.calls == [(COMMIT, RUN_ID, {"steps": 1})]
+    assert stubs.train.calls == [] and stubs.module.app.runs == 0 and stubs.entered == []
