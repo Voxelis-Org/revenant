@@ -16,7 +16,7 @@ accounts in `_site/accounts.json`. The session secret comes from the Modal Secre
 Deploying builds images and every job afterwards spends money, so this module refuses to load
 locally without the Spend_Gate:
 
-    REVENANT_APPROVED_SPEND=1 uv run modal deploy infra/modal/site.py
+    REVENANT_APPROVED_SPEND=1 uv run modal deploy -m infra.modal.site
     uv run modal app stop revenant-site
 """
 

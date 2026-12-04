@@ -57,8 +57,8 @@ The spend approval of a hosted job is the approved account that queued it: `run_
 
 1. Create the session secret once, typing a long random value in your own terminal:
    `uv run modal secret create revenant-site REVENANT_SESSION_SECRET=<64 random characters>`
-2. Deploy: `REVENANT_APPROVED_SPEND=1 MODAL_PROFILE=joshiaarsh4311alt uv run modal deploy infra/modal/site.py`. The images are the
-   recon images already cached in the workspace plus one small CPU image.
+2. Deploy with `REVENANT_APPROVED_SPEND=1 MODAL_PROFILE=joshiaarsh4311alt uv run modal deploy -m infra.modal.site`.
+   The qualified module name avoids a startup collision with Python's `site` module.
 3. Point the Cloudflare Worker at the printed `web` host and deploy it:
    `npx wrangler@4.169.1 deploy --config deploy/cloudflare/app-proxy/wrangler.jsonc`.
 4. For a new Volume, set `REVENANT_SITE_SIGNUP` to `approval` in `SITE_ENV` for the first deploy.
