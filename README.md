@@ -1,10 +1,45 @@
 # Revenant
 
-**Git for places.** Film a space twice and see what changed in 3D. Revenant turns phone videos into commits, aligns them in the same coordinate system, and marks where things appeared, disappeared, or still need a look. It is built for workflows like workshop shift handoff. Reconstruction runs on your own NVIDIA GPU or on Modal. **Kiroween 2026 · Frankenstein**
+By [Voxelis](https://voxelis.in/), built for Kiroween 2026 (Frankenstein).
+<img src="web/demo/favicon.svg" width="72" height="72" alt="Revenant logo">
 
-## Try the desk comparison
+**Git for places.** Film a space twice and see what changed in 3D. Revenant turns phone videos into commits, aligns them in the same coordinate system, and marks where things appeared, disappeared, or still need a look. It is built for workflows like workshop shift handoff. Reconstruction runs on your own NVIDIA GPU or on Modal.
 
-**Live demo: [revenant.voxelis.in](https://revenant.voxelis.in/)**, a comparison from two real phone captures, in any browser with WebGL. To run it from a checkout instead, you'll need Git, `uv`, and a browser. `uv` can install Python 3.11. [Install uv](https://docs.astral.sh/uv/getting-started/installation/)
+**[Open the showcase →](https://revenant.voxelis.in/showcase/)** · [Homepage](https://revenant.voxelis.in/) · [Hosted app (invite-only)](https://app.revenant.voxelis.in/) · [Submission notes](docs/kiroween-submission.md)
+
+<p>
+  <img src="docs/media/desk.gif" width="49%" alt="Desk drawer 3D diff: removed objects in red, the moved face-wash box in green, then the Before and After captures">
+  <img src="docs/media/bedroom.gif" width="49%" alt="Bedroom 3D diff: the pillows' earlier positions in red and later positions in green, then the Before and After captures">
+</p>
+
+Both clips come from the [showcase](https://revenant.voxelis.in/showcase/), and each place was filmed twice on a phone. The desk drawer (left) lost an oil bottle, a box and a booklet, and its face-wash box moved. In the bedroom (right) the pillows were rearranged. Each clip shows the diff, then the Before and After reconstructions. Red marks removals and green marks additions.
+
+On the showcase, choose **Open the 3D demo** on either place to load it in the page. Orbit or **Walk** through the room, jump to saved viewpoints, play the original capture path, or click a flagged region to fly to it.
+
+## What works
+
+- **Commit a capture.** One phone video becomes a commit: FFmpeg frame selection, a COLMAP camera solve, and a gsplat Gaussian splat, with optional depth or wall priors. Every commit writes a report with timings and capture advice.
+- **Diff two commits.** A joint camera solve puts both captures in one coordinate system. Revenant marks removals, additions, and areas the second video never covered, or records `no_diff` with the reason when the evidence is too weak.
+- **Run it anywhere.** The same pipeline runs on a local NVIDIA GPU (`revenant init`, `commit`, `diff`, `log`, `show`, like Git) or on Modal, and both open in the same web app.
+- **Review and hand off.** The 3D viewer shows Diff, Before and After with check-sheet cameras, and exports a single offline HTML evidence file. A read-only MCP server lets Kiro answer "what changed?" and draft a shift handoff.
+- **Live for judging.** The showcase and homepage are at [revenant.voxelis.in](https://revenant.voxelis.in/) and open without sign-in. The invite-only hosted app at [app.revenant.voxelis.in](https://app.revenant.voxelis.in/) runs uploads and reconstruction on Modal.
+
+## Built with Kiro
+
+| Kiro feature | In this repo |
+| --- | --- |
+| Specs | 2 specs in [`.kiro/specs`](.kiro/specs) ([commit pipeline](.kiro/specs/commit-pipeline/) and [place history](.kiro/specs/place-history/)), with all 157 tasks ticked |
+| Hooks | 7 in [`.kiro/hooks`](.kiro/hooks). [`guard-spend`](.kiro/hooks/guard-spend.json) blocks Modal runs without `REVENANT_APPROVED_SPEND=1` and writes of key-like strings, [`check-after-task`](.kiro/hooks/check-after-task.json) runs the checks after each spec task, and [`mcp-contract-on-save`](.kiro/hooks/mcp-contract-on-save.json) handshakes with the MCP server whenever it changes |
+| Steering | 5 files in [`.kiro/steering`](.kiro/steering) |
+| MCP | A read-only server with six tools and a `shift_handoff` prompt, registered in [`.kiro/settings/mcp.json`](.kiro/settings/mcp.json) |
+| Power | [`powers/revenant`](powers/revenant/) packages the tools and a place-history skill for other workspaces |
+| Property tests | 25 test files use Hypothesis |
+
+The [development log](docs/devlog.md) has 200+ dated entries. More in the [submission notes and Kiro writeup](docs/kiroween-submission.md).
+
+## Try the demo locally
+
+To run the demo from a checkout, you'll need Git, `uv`, and a browser. `uv` can install Python 3.11. [Install uv](https://docs.astral.sh/uv/getting-started/installation/)
 
 ```sh
 git clone https://github.com/Voxelis-Org/revenant.git
@@ -13,12 +48,9 @@ uv sync --locked --python 3.11
 uv run revenant serve
 ```
 
-Open the desk demo, then choose **Explore in 3D**. Orbit the desk, use **Walk** to look around from inside the scene, or select **Play viewpoints** to move between the two reviewed camera positions. Click a flagged region to jump to it. The demo and still are available without a Modal account. The 3D viewer needs WebGL and an internet connection for its pinned renderer. [Open the live demo](https://revenant.voxelis.in/) · [Local copy, while `revenant serve` runs](http://127.0.0.1:8780/demo/index.html)
+Open the desk demo and choose **Load 3D**. The showcase page is at `/demo/showcase/`. The demo needs no Modal account. The 3D viewer needs WebGL and an internet connection for its pinned renderer. [Local copy, while `revenant serve` runs](http://127.0.0.1:8780/demo/index.html)
 
-![Desk diff with removed regions highlighted in red](web/demo/assets/desk-diff-redacted.jpg)
-
-
-**Red** marks candidate removals, **green** marks candidate additions, and **grey** marks areas with too little coverage to judge. Diffs made from 2026-12-01 on can also mark **amber**: the same shape with a new colour, such as a swapped poster (thresholds not yet measured). The November 21 Modal run found three removals, and marks the face-wash box green where it was moved. The full app shows the capture history and evidence for the runs in your local `outputs/` directory, or in `.revenant/outputs/` for a local project. [Run evidence](docs/kiroween-submission.md#desk-run-results) · [Local app](http://127.0.0.1:8780/)
+**Red** marks candidate removals, **green** marks candidate additions, and **grey** marks areas with too little coverage to judge. Diffs made from 2026-12-01 on can also mark **amber**: the same shape with a new colour, such as a swapped poster (thresholds not yet measured). The December 4 desk run (measured on Modal) found the MOTI box, oil bottle and booklet removed, and marks the face-wash box green where it moved. The full app shows the capture history and evidence for the runs in your local `outputs/` directory, or in `.revenant/outputs/` for a local project. [Run evidence](docs/kiroween-submission.md#desk-run-results) · [Local app](http://127.0.0.1:8780/)
 
 ## Compare your own captures
 
@@ -104,4 +136,4 @@ Revenant decodes video with FFmpeg, selects frames, reconstructs camera poses wi
 
 For Kiroween's **Frankenstein** category, Revenant stitches those tools into one workflow for comparing a place over time. The repo records the Kiro development process in its [requirements](.kiro/specs/commit-pipeline/requirements.md), [task plan](.kiro/specs/commit-pipeline/tasks.md), a second spec for [reading history](.kiro/specs/place-history/), [steering](.kiro/steering/), [hooks](.kiro/hooks/), an [MCP config](.kiro/settings/mcp.json), and a [power](powers/revenant/). [Submission notes and Kiro writeup](docs/kiroween-submission.md)
 
-The hosted site with sign-up and uploads runs on Modal; see [docs/site.md](docs/site.md) (not deployed yet). Run `scripts/check.sh` for Ruff and the CPU test suite. [HTTP API](docs/api.md) · [Development log](docs/devlog.md) · [MIT license](LICENSE)
+The invite-only hosted app at [app.revenant.voxelis.in](https://app.revenant.voxelis.in/) runs uploads and diffs on Modal; see [docs/site.md](docs/site.md). Run `scripts/check.sh` for Ruff and the CPU test suite. [HTTP API](docs/api.md) · [Development log](docs/devlog.md) · [MIT license](LICENSE)
