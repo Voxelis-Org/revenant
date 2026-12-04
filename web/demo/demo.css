@@ -25,10 +25,12 @@ a:hover { color: var(--ember); }
 .wrap { width: min(1220px, calc(100% - 2 * clamp(16px, 5vw, 80px))); margin-inline: auto; }
 .site-header { border-bottom: 1px solid var(--line); }
 .header-inner { display: flex; justify-content: space-between; align-items: center; min-height: 68px; gap: 16px; }
-.header-inner nav { display: flex; gap: clamp(12px, 3vw, 34px); color: var(--soft); }
+.header-inner nav { display: flex; align-items: center; gap: clamp(10px, 3vw, 32px); color: var(--soft); }
 .header-inner a { text-decoration: none; }
 .wordmark { display: inline-flex; align-items: center; gap: 5px; font-size: 21px; font-weight: 750; letter-spacing: -.04em; }
 .mark { display: block; flex: none; width: 28px; height: 28px; }
+.nav-cta { padding: 6px 12px; border: 1px solid var(--ember); border-radius: 6px; color: var(--text); white-space: nowrap; }
+.nav-cta:hover { background: var(--ember); color: var(--bg); }
 
 .intro { display: flex; align-items: end; gap: clamp(20px, 5vw, 72px); padding: clamp(32px, 5vw, 66px) 0 clamp(24px, 4vw, 46px); }
 .intro h1 { margin: 0; font-size: clamp(52px, 7.7vw, 104px); line-height: .96; letter-spacing: -.055em; font-weight: 740; }
