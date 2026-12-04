@@ -15,12 +15,25 @@
 <main class="card wide">
   <a class="wordmark" href="/"><img class="mark" src="/demo/favicon.svg" alt="" aria-hidden="true" width="28" height="28">Revenant</a>
   <h1>Accounts</h1>
-  <p class="lede">Approve an account to let it upload videos. Each approved account can start a few jobs a day; every job runs on paid Modal GPUs.</p>
+  <p class="lede">Create accounts for people you want to grant access to. Each approved account can run a limited number of jobs per day.</p>
+  <details class="admin-create" id="admin-create" hidden>
+    <summary>Create an account</summary>
+    <form method="post" action="/admin/accounts">
+      <label>Account name <input name="username" minlength="3" maxlength="40" autocapitalize="none" spellcheck="false" required></label>
+      <label>Email <input name="email" type="email" maxlength="254" required></label>
+      <label>Display name <input name="name" maxlength="80"></label>
+      <label>Initial password <input name="password" type="password" autocomplete="new-password" minlength="10" maxlength="256" required></label>
+      <button type="submit" class="primary">Create account</button>
+    </form>
+  </details>
   <p class="message" id="message" role="alert" hidden></p>
-  <table id="accounts" hidden>
-    <thead><tr><th scope="col">Email</th><th scope="col">Name</th><th scope="col">Since</th><th scope="col">Jobs today</th><th scope="col">State</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
-    <tbody></tbody>
-  </table>
+  <p class="note" id="created-account" role="status" hidden></p>
+  <div class="table-scroll">
+    <table id="accounts" hidden>
+      <thead><tr><th scope="col">Account name</th><th scope="col">Email</th><th scope="col">Display name</th><th scope="col">Since</th><th scope="col">Jobs today</th><th scope="col">State</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
   <p class="foot"><a href="/">Back to your places</a></p>
 </main>
 </body>

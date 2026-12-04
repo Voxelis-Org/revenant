@@ -10,6 +10,12 @@ const LAYERS = { diff: "Diff", before: "Before (first video)", after: "After (se
 const el = {
   stage: document.getElementById("stage"),
   host: document.getElementById("canvas-host"),
+  preview: document.getElementById("room-preview"),
+  launch: document.getElementById("room-launch"),
+  load: document.getElementById("load-3d"),
+  layers: document.getElementById("layers"),
+  tools: document.getElementById("room-tools"),
+  hint: document.getElementById("room-hint"),
   status: document.getElementById("status"),
   statusText: document.getElementById("status-text"),
   bar: document.getElementById("progress-bar"),
@@ -38,6 +44,7 @@ function fail(text) {
   status(null);
   el.noticeText.textContent = text;
   el.notice.hidden = false;
+  if (document.activeElement === document.body) el.retry.focus({ preventScroll: true });
 }
 
 async function json(name) {
@@ -103,7 +110,13 @@ function startView(scene) {
   });
   renderer.domElement.addEventListener("webglcontextlost", (e) => {
     e.preventDefault();
-    fail("The browser dropped the 3D view (WebGL context lost). Reload the page to draw it again.");
+    state.token++;
+    el.preview.hidden = false;
+    el.layers.hidden = el.tools.hidden = el.hint.hidden = true;
+    delete el.stage.dataset.ready;
+    el.retry.textContent = "Reload page";
+    el.retry.onclick = () => location.reload();
+    fail("The browser dropped the 3D view. Reload the page to try again.");
   });
   return { renderer, world, camera, controls, speed: 0.8 };
 }
@@ -113,12 +126,14 @@ async function showLayer(layer, scene) {
   state.layer = layer;
   for (const b of document.querySelectorAll("[data-layer]")) b.setAttribute("aria-pressed", String(b.dataset.layer === layer));
   el.notice.hidden = true;
+  status(`Loading ${LAYERS[layer]} …`);
   const { file } = scene.files[layer];
+  let mesh;
   try {
     const bytes = await download(file, LAYERS[layer], token);
     if (token !== state.token) return;
     status(`Preparing ${LAYERS[layer]} …`);
-    const mesh = new state.Spark.SplatMesh({ fileBytes: bytes.slice(), fileName: file });
+    mesh = new state.Spark.SplatMesh({ fileBytes: bytes.slice(), fileName: file });
     await mesh.initialized;
     if (token !== state.token) return mesh.dispose();
     if (state.mesh) {
@@ -127,8 +142,13 @@ async function showLayer(layer, scene) {
     }
     state.mesh = mesh;
     state.view.world.add(mesh);
+    el.preview.hidden = true;
+    el.layers.hidden = el.tools.hidden = el.hint.hidden = false;
+    el.stage.dataset.ready = "";
+    if (document.activeElement === document.body) el.stage.focus({ preventScroll: true });
     status(null);
   } catch (e) {
+    mesh?.dispose();
     if (token === state.token) fail(`Could not load ${file}: ${readable(e)}. Check the connection and retry.`);
   }
 }
@@ -173,11 +193,6 @@ function regionItem(region) {
     el.stage.focus({ preventScroll: true });
   });
   li.append(button);
-  if (region.named && region.note) {
-    const note = document.createElement("p");
-    note.textContent = region.note;
-    li.append(note);
-  }
   return li;
 }
 
@@ -197,19 +212,10 @@ function fillPanel(scene, regions) {
       return b;
     }),
   );
-  const run = scene.run;
-  const stat = (name, text) => {
-    const dd = document.querySelector(`[data-stat="${name}"]`);
-    if (dd) dd.textContent = text;
-  };
-  stat("views", `${run.older_views} + ${run.newer_views}`);
-  stat("gaussians", `${fmt(run.older_gaussians)} / ${fmt(run.newer_gaussians)}`);
-  stat("seen", `${(100 * run.seen_again_share).toFixed(1)} %`);
-  stat("same", `${(100 * run.same_share).toFixed(1)} %`);
-  stat("seconds", `${Math.floor(run.diff_seconds / 60)} min ${Math.round(run.diff_seconds % 60)} s`);
 }
 
 async function start() {
+  el.launch.hidden = true;
   el.notice.hidden = true;
   status("Loading the run …");
   let scene, regions;
@@ -251,4 +257,4 @@ async function start() {
 }
 
 el.retry.onclick = () => start();
-start();
+el.load.addEventListener("click", start, { once: true });

@@ -47,7 +47,7 @@ _JOB = re.compile(r"^j-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$")
 
 # Owner decisions (docs/site.md "Limits"), read by the web container.
 SITE_ENV = {
-    "REVENANT_SITE_SIGNUP": "approval",  # anyone may sign up; an admin approves before any job runs
+    "REVENANT_SITE_SIGNUP": "closed",  # admins issue accounts from /admin
     "REVENANT_SITE_DAILY_JOBS": "3",
     "REVENANT_SITE_MAX_ACTIVE": "4",
     "REVENANT_SITE_MAX_UPLOAD_MB": "95",  # Cloudflare (app.revenant.voxelis.in) caps request bodies at 100 MB
@@ -154,7 +154,7 @@ def set_account(email: str, state: str) -> dict:
     store = AccountStore(Path(DATA_MOUNT) / "_site" / "accounts.json")
     account = store.find(email)
     if account is None:
-        raise ValueError("no account with that email; sign up on the site first")
+        raise ValueError("no account with that email; create it on the site first")
     changed = store.set_state(account.id, state)
     data_volume.commit()
     return changed.public()

@@ -1,8 +1,11 @@
-// The admin list of the hosted site (api/site.py: GET /admin/accounts, POST /admin/accounts/<id>).
+// Account creation and management for the hosted site (api/site.py).
 
 const table = document.getElementById("accounts");
 const body = table.querySelector("tbody");
 const message = document.getElementById("message");
+const create = document.getElementById("admin-create");
+const form = create.querySelector("form");
+const created = document.getElementById("created-account");
 const ACTIONS = { pending: ["approved", "Approve"], approved: ["disabled", "Disable"], disabled: ["approved", "Enable"] };
 
 function say(text) {
@@ -24,12 +27,16 @@ async function call(path, init = {}) {
   return data;
 }
 
-async function setState(id, state) {
-  await call(`/admin/accounts/${encodeURIComponent(id)}`, {
+function write(path, payload) {
+  return call(path, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Revenant": "1" },
-    body: JSON.stringify({ state }),
+    body: JSON.stringify(payload),
   });
+}
+
+async function setState(id, state) {
+  await write(`/admin/accounts/${encodeURIComponent(id)}`, { state });
   await load();
 }
 
@@ -39,7 +46,7 @@ async function load() {
     body.replaceChildren(
       ...accounts.map((a) => {
         const tr = document.createElement("tr");
-        tr.append(cell(a.email), cell(a.name || "—"), cell(a.created_at.slice(0, 10)), cell(String(a.jobs_today)), cell(a.state));
+        tr.append(cell(a.username || "—"), cell(a.email), cell(a.name || "—"), cell(a.created_at.slice(0, 10)), cell(String(a.jobs_today)), cell(a.state));
         const td = document.createElement("td");
         const action = ACTIONS[a.state];
         if (action) {
@@ -54,10 +61,30 @@ async function load() {
       }),
     );
     table.hidden = false;
+    create.hidden = false;
     say("");
   } catch (err) {
     say(err.message);
   }
 }
+
+form.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = form.querySelector("button[type=submit]");
+  button.disabled = true;
+  created.hidden = true;
+  say("");
+  try {
+    const { account } = await write("/admin/accounts", Object.fromEntries(new FormData(form)));
+    form.reset();
+    created.textContent = `Created ${account.username}. They can sign in with the account name and initial password.`;
+    created.hidden = false;
+    await load();
+  } catch (err) {
+    say(err.message);
+  } finally {
+    button.disabled = false;
+  }
+});
 
 load();

@@ -165,6 +165,11 @@ def test_demo_and_its_local_resources_are_served(app) -> None:
     with Image.open(io.BytesIO(body)) as render:
         assert render.width >= 640
         render.verify()
+    status, headers, body = get(app, "/demo/assets/desk-preview.webp")
+    assert status == 200 and headers["Content-Type"] == "image/webp"
+    with Image.open(io.BytesIO(body)) as preview:
+        assert preview.width >= 1280 and len(body) < 150_000
+        preview.verify()
 
 
 def test_demo_ships_only_reviewed_media() -> None:
@@ -175,7 +180,12 @@ def test_demo_ships_only_reviewed_media() -> None:
         for p in demo.rglob("*")
         if p.suffix.lower() in {".webp", ".png", ".jpg", ".jpeg", ".splat", ".ply", ".mp4"}
     )
-    assert media == ["3d/assets/desk-diff-redacted.splat", "apple-touch-icon.png", "assets/desk-diff-redacted.jpg"]
+    assert media == [
+        "3d/assets/desk-diff-redacted.splat",
+        "apple-touch-icon.png",
+        "assets/desk-diff-redacted.jpg",
+        "assets/desk-preview.webp",
+    ]
     # the desk diff's SOG viewing copies (scripts/export_home_demo.py)
     assert sorted(p.name for p in demo.rglob("*.sog")) == ["after.sog", "before.sog", "diff.sog"]
 

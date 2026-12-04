@@ -11,34 +11,47 @@
 <link rel="stylesheet" href="/site/site.css">
 <script type="module" src="/site/signin.js"></script>
 </head>
-<body>
-<main class="card">
+<body class="auth-page">
+<header class="auth-header">
   <a class="wordmark" href="https://revenant.voxelis.in/"><img class="mark" src="/demo/favicon.svg" alt="" aria-hidden="true" width="28" height="28">Revenant</a>
-  <p class="lede">Upload two videos of a place and see what changed, in 3D.</p>
+  <a href="https://revenant.voxelis.in/#pipeline">How it works</a>
+</header>
+<main class="auth-layout">
+  <section class="auth-intro" aria-labelledby="auth-intro-title">
+    <h2 id="auth-intro-title">Give a place a history<span>.</span></h2>
+    <ol class="auth-steps">
+      <li><strong>Film</strong> Capture the same place on two visits.</li>
+      <li><strong>Upload</strong> Revenant builds and aligns both 3D scenes.</li>
+      <li><strong>Compare</strong> See what moved, appeared or went missing.</li>
+    </ol>
+  </section>
 
-  <div class="tabs" role="tablist" aria-label="Account">
-    <button type="button" role="tab" id="tab-signin" aria-controls="form-signin" aria-selected="true">Sign in</button>
-    <button type="button" role="tab" id="tab-signup" aria-controls="form-signup" aria-selected="false">Create account</button>
-  </div>
+  <section class="card auth-card" aria-labelledby="auth-title">
+    <h1 id="auth-title">Sign in</h1>
+    <p class="lede" id="signin-intro">Use the account name and password from the Revenant team. Existing accounts can use their email.</p>
 
-  <form id="form-signin" role="tabpanel" aria-labelledby="tab-signin" novalidate>
-    <label>Email <input name="email" type="email" autocomplete="email" required></label>
-    <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
-    <button type="submit" class="primary">Sign in</button>
-  </form>
+    <form id="form-signin" method="post" action="/auth/login">
+      <label>Account name or email <input name="identity" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="254" required></label>
+      <label>Password <input name="password" type="password" autocomplete="current-password" maxlength="256" required></label>
+      <button type="submit" class="primary">Sign in</button>
+    </form>
 
-  <form id="form-signup" role="tabpanel" aria-labelledby="tab-signup" hidden novalidate>
-    <label>Name <input name="name" autocomplete="name" maxlength="80"></label>
-    <label>Email <input name="email" type="email" autocomplete="email" required></label>
-    <label>Password <span class="hint">at least 10 characters</span>
-      <input name="password" type="password" autocomplete="new-password" minlength="10" required></label>
-    <button type="submit" class="primary">Create account</button>
-    <p class="note" id="signup-note">New accounts can look around at once. An admin approves an account before it can
-      upload videos, because every reconstruction runs on paid cloud GPUs.</p>
-  </form>
+    <form id="form-signup" method="post" action="/auth/signup" hidden>
+      <label>Name <input name="name" autocomplete="name" maxlength="80"></label>
+      <label>Email <input name="email" type="email" autocomplete="email" maxlength="254" required></label>
+      <label>Password <small class="hint">At least 10 characters</small>
+        <input name="password" type="password" autocomplete="new-password" minlength="10" maxlength="256" required></label>
+      <button type="submit" class="primary">Create account</button>
+    </form>
 
-  <p class="message" id="message" role="alert" hidden></p>
-  <p class="foot"><a href="https://revenant.voxelis.in/">How Revenant works</a> · <a href="https://github.com/Voxelis-Org/revenant">Source</a></p>
+    <p class="message" id="message" role="alert" hidden></p>
+    <p class="note" id="invite-note">Need access? Ask the Revenant team for an account.</p>
+    <a class="foot" id="auth-switch" hidden></a>
+  </section>
 </main>
+<footer class="auth-footer">
+  <a href="https://revenant.voxelis.in/">Explore the demo</a>
+  <a href="https://github.com/Voxelis-Org/revenant">Source on GitHub ↗</a>
+</footer>
 </body>
 </html>

@@ -1,80 +1,72 @@
-// Sign-in and sign-up for the hosted site (api/site.py, docs/site.md). No inline script: the
-// site's Content-Security-Policy allows only files from this origin.
-
+// Hosted sign-in. Open and approval enrollment can be enabled in site settings.
 const message = document.getElementById("message");
-const tabs = { signin: document.getElementById("tab-signin"), signup: document.getElementById("tab-signup") };
+const title = document.getElementById("auth-title");
+const intro = document.getElementById("signin-intro");
+const invite = document.getElementById("invite-note");
+const switchLink = document.getElementById("auth-switch");
 const forms = { signin: document.getElementById("form-signin"), signup: document.getElementById("form-signup") };
 
-/** Where to go after signing in: a path on this site only, never another origin. */
-function nextPath() {
+function destination() {
   const next = new URLSearchParams(location.search).get("next") || "/";
-  return next.startsWith("/") && !next.startsWith("//") && !next.startsWith("/\\") ? next : "/";
-}
-
-function show(which) {
-  for (const [name, tab] of Object.entries(tabs)) {
-    const on = name === which;
-    tab.setAttribute("aria-selected", String(on));
-    forms[name].hidden = !on;
-  }
-  message.hidden = true;
-  history.replaceState(null, "", (which === "signup" ? "/signup" : "/signin") + location.search);
-}
-
-function say(text) {
-  message.textContent = text;
-  message.hidden = false;
-}
-
-async function post(path, body) {
-  const res = await fetch(path, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json", "X-Revenant": "1" },
-    body: JSON.stringify(body),
-    credentials: "same-origin",
-  });
-  let data = null;
+  if (!next.startsWith("/")) return "/";
   try {
-    data = await res.json();
+    const url = new URL(next, location.origin);
+    if (url.origin === location.origin) return url.href;
   } catch {
-    // not JSON
+    // A malformed path falls back to the app home.
   }
-  if (!res.ok) throw new Error(data?.error?.message || `${res.status} ${res.statusText}`);
-  return data;
+  return "/";
 }
 
-for (const [name, form] of Object.entries(forms)) {
-  tabs[name].addEventListener("click", () => show(name));
+for (const form of Object.values(forms)) {
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    const fields = Object.fromEntries(new FormData(form));
-    if (!fields.email || !fields.password) return say("Enter your email and password.");
     const button = form.querySelector("button[type=submit]");
     button.disabled = true;
+    message.hidden = true;
     try {
-      await post(name === "signup" ? "/auth/signup" : "/auth/login", fields);
-      location.assign(nextPath());
+      const res = await fetch(form.action, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json", "X-Revenant": "1" },
+        body: JSON.stringify(Object.fromEntries(new FormData(form))),
+        credentials: "same-origin",
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        throw new Error(data?.error?.message || "The server couldn't complete your request. Try again.");
+      }
+      location.assign(destination());
     } catch (err) {
-      say(err.message);
+      message.textContent = err.message;
+      message.hidden = false;
       button.disabled = false;
     }
   });
 }
 
 async function start() {
-  if (location.pathname === "/signup") show("signup");
   try {
     const res = await fetch("/auth/me", { headers: { Accept: "application/json" }, credentials: "same-origin" });
     const data = await res.json();
-    if (data.account) return location.replace(nextPath());
-    if (data.signup === "closed") {
-      tabs.signup.hidden = true;
-      show("signin");
-    } else if (data.signup === "open") {
-      document.getElementById("signup-note").textContent = "New accounts can upload videos right away, within a daily limit.";
+    if (data.account) return location.replace(destination());
+    if (!["approval", "open"].includes(data.signup)) return;
+
+    const signingUp = location.pathname === "/signup";
+    forms.signin.hidden = signingUp;
+    forms.signup.hidden = !signingUp;
+    invite.hidden = true;
+    switchLink.hidden = false;
+    switchLink.href = (signingUp ? "/signin" : "/signup") + location.search;
+    switchLink.textContent = signingUp ? "Already have an account? Sign in" : "New to Revenant? Create an account";
+    if (signingUp) {
+      title.textContent = "Create an account";
+      document.title = "Revenant · Create an account";
+      intro.textContent = data.signup === "approval" ? "An admin approves your account before you can upload." : "Create an account to upload your first video.";
+    } else {
+      intro.textContent = "Use your account name or email and password.";
     }
   } catch {
-    // the form still works
+    // The sign-in form is available even if the session check fails.
   }
 }
 

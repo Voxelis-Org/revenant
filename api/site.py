@@ -12,7 +12,7 @@ Paths:
 | `/signin`, `/signup` | anyone | the sign-in page (web/site/signin.html) |
 | `/admin` | anyone (data: admins) | the account list (web/site/admin.html) |
 | `POST /auth/signup`, `/auth/login`, `/auth/logout`, `GET /auth/me` | anyone | JSON |
-| `GET /admin/accounts`, `POST /admin/accounts/<id>` | admins | list, set `state` |
+| `GET/POST /admin/accounts`, `POST /admin/accounts/<id>` | admins | list, create, set `state` |
 | `/api/v1/...` | signed in | docs/api.md over the account's own outputs |
 | other pages (no dot in the last segment) | signed in, else 303 to /signin | the web app |
 | files (`/app.js`, `/demo/...`) | anyone | the web app's static files |
@@ -35,7 +35,7 @@ from dataclasses import dataclass
 from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from typing import Any, Protocol
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from api.accounts import Account, AccountStore, Attempts, Sessions, Unauthorized
 from api.app import (
@@ -70,7 +70,7 @@ class Volume(Protocol):
 class SiteSettings:
     """Owner decisions for the hosted site (docs/site.md, "Limits"); infra/modal/site.py sets them."""
 
-    signup: str = "approval"  # new accounts wait for an admin, as on omnisplat.voxelis.in
+    signup: str = "approval"  # the deployed site uses closed enrollment, see infra/modal/site.py
     daily_jobs: int = 3  # jobs one account may start per 24 h (a commit with its follow-up diff is one)
     max_active: int = 4  # jobs the whole site runs at once
     max_upload_bytes: int = 95 << 20  # Cloudflare's 100 MB request limit in front of the site
@@ -170,6 +170,10 @@ class Site:
         if len(segments) == 1 and segments[0] in PAGES:
             if method not in ("GET", "HEAD"):
                 raise MethodNotAllowed(["GET"])
+            if segments == ["signup"] and self.settings.signup == "closed":
+                next_path = _request(environ, method).query.get("next", [])
+                target = "/signin" + ("?" + urlencode({"next": next_path[0]}) if next_path else "")
+                return Response(303, [("Location", target), ("Cache-Control", "no-store"), ("Content-Length", "0")], [])
             return self.page(PAGES[segments[0]], environ)
         account = self.account(environ)
         if head == ["api"]:
@@ -253,12 +257,13 @@ class Site:
             account = self.accounts.create(body.get("email"), body.get("password"), body.get("name"), state=state)
             self.commit()
             return self.signed_in(account, 201)
-        email = str(body.get("email") or "").strip().lower()[:254]
-        self.attempts.check("email:" + email, client)
-        account = self.accounts.verify(email, body.get("password"))
+        identity = str(body.get("identity", body.get("email")) or "").strip().lower()
+        key = "login:" + identity[:254]
+        self.attempts.check(key, client)
+        account = self.accounts.verify(identity, body.get("password"))
         if account is None:
-            self.attempts.record("email:" + email, client)
-            raise Unauthorized("the email or password is wrong")
+            self.attempts.record(key, client)
+            raise Unauthorized("the account name, email or password is incorrect")
         return self.signed_in(account)
 
     def admin(self, environ: dict, method: str, rest: list[str]) -> Response:
@@ -269,8 +274,21 @@ class Site:
             raise Forbidden("only admins can manage accounts")
         self.reload(force=True)
         if rest == ["accounts"]:
+            if method == "POST":
+                body = json_body(environ)
+                if not isinstance(body.get("username"), str) or not body["username"].strip():
+                    raise BadRequest("enter an account name")
+                created = self.accounts.create(
+                    body.get("email"),
+                    body.get("password"),
+                    body.get("name"),
+                    username=body["username"],
+                    state="approved",
+                )
+                self.commit()
+                return json_response({"account": created.public()}, 201)
             if method not in ("GET", "HEAD"):
-                raise MethodNotAllowed(["GET"])
+                raise MethodNotAllowed(["GET", "POST"])
             listed = []
             for a in self.accounts.list():
                 jobs = self.queue_for(a)

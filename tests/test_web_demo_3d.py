@@ -104,6 +104,7 @@ def test_stage_demo_copies_only_the_reviewed_files(tmp_path: Path) -> None:
         "_headers",
         "apple-touch-icon.png",
         "assets/desk-diff-redacted.jpg",
+        "assets/desk-preview.webp",
         "demo.css",
         "favicon.ico",
         "favicon.svg",

@@ -14,7 +14,7 @@ mkdir -p "$out/assets" "$out/3d/assets" "$out/live"
 cd "$repo"
 cp web/demo/index.html web/demo/demo.css web/demo/home.css web/demo/home.js web/demo/favicon.svg \
   web/demo/favicon.ico web/demo/apple-touch-icon.png "$out/"
-cp web/demo/assets/desk-diff-redacted.jpg "$out/assets/"
+cp web/demo/assets/desk-diff-redacted.jpg web/demo/assets/desk-preview.webp "$out/assets/"
 cp web/demo/3d/index.html web/demo/3d/viewer.css web/demo/3d/viewer.js \
   web/demo/3d/navigation.css web/demo/3d/navigation.js "$out/3d/"
 cp web/demo/3d/assets/desk-diff-redacted.splat web/demo/3d/assets/desk-scene.json \

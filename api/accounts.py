@@ -34,6 +34,7 @@ MAX_PASSWORD = 256  # scrypt reads all of it; a cap keeps one request cheap
 MIN_SECRET = 32
 EMAIL = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,190}\.[a-z]{2,24}$")
 ACCOUNT_ID = re.compile(r"^u[0-9a-f]{12}$")
+USERNAME = re.compile(r"[a-z0-9][a-z0-9._-]{2,39}")
 # scrypt cost: n=2**14, r=8, p=1 (RFC 7914's interactive-login example), 16 MiB per check.
 SCRYPT = {"n": 1 << 14, "r": 8, "p": 1}
 
@@ -54,6 +55,7 @@ class Account:
     state: str
     created_at: str
     epoch: int
+    username: str = ""
 
     @property
     def can_run(self) -> bool:
@@ -68,6 +70,7 @@ class Account:
             "id": self.id,
             "email": self.email,
             "name": self.name,
+            "username": self.username,
             "state": self.state,
             "created_at": self.created_at,
         }
@@ -136,25 +139,43 @@ class AccountStore:
 
     @staticmethod
     def _account(raw: dict) -> Account:
-        return Account(raw["id"], raw["email"], raw.get("name", ""), raw["state"], raw["created_at"], int(raw["epoch"]))
+        return Account(
+            raw["id"],
+            raw["email"],
+            raw.get("name", ""),
+            raw["state"],
+            raw["created_at"],
+            int(raw["epoch"]),
+            raw.get("username", ""),
+        )
 
-    def create(self, email: object, password: object, name: object = "", *, state: str = "pending") -> Account:
+    def create(
+        self, email: object, password: object, name: object = "", *, state: str = "pending", username: object = ""
+    ) -> Account:
         email = normalise_email(email)
         password = check_password(password)
         name = str(name or "").strip()[:80]
+        if not isinstance(username, str):
+            raise BadRequest("enter a valid account name")
+        username = username.strip().lower()
+        if username and USERNAME.fullmatch(username) is None:
+            raise BadRequest("use 3 to 40 letters, numbers, dots, hyphens or underscores for the account name")
         if state not in STATES:
             raise ValueError(f"state must be one of {STATES}")
         hashed = hash_password(password)  # outside the lock: it takes ~50 ms
         with self._lock:
             data = self._read()
             if any(a["email"] == email for a in data["accounts"].values()):
-                raise Conflict("an account with this email exists; sign in instead")
+                raise Conflict("an account with this email already exists")
+            if username and any(a.get("username") == username for a in data["accounts"].values()):
+                raise Conflict("this account name is already in use")
             while (uid := "u" + secrets.token_hex(6)) in data["accounts"]:
                 pass
             raw = {
                 "id": uid,
                 "email": email,
                 "name": name,
+                "username": username,
                 "state": state,
                 "created_at": _iso(self._clock()),
                 "epoch": 1,
@@ -164,15 +185,13 @@ class AccountStore:
             self._write(data)
         return self._account(raw)
 
-    def verify(self, email: object, password: object) -> Account | None:
-        """The account when the email and password match and it is not disabled, else None."""
-        try:
-            email = normalise_email(email)
-        except BadRequest:
-            email = ""
+    def verify(self, identity: object, password: object) -> Account | None:
+        """The account when the email or username and password match and it is not disabled."""
+        login = str(identity or "").strip().lower()
         if not isinstance(password, str) or len(password) > MAX_PASSWORD:
             return None
-        raw = next((a for a in self._read()["accounts"].values() if a["email"] == email), None)
+        field = "email" if "@" in login else "username"
+        raw = next((a for a in self._read()["accounts"].values() if login and a.get(field) == login), None)
         if raw is None:
             password_matches(password, _DUMMY)
             return None

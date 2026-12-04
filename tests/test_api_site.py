@@ -189,8 +189,30 @@ def test_short_passwords_and_bad_emails_are_refused(site) -> None:
 
 def test_closed_signup(tmp_path: Path) -> None:
     site = make_site(tmp_path, SECRET, web_dir=WEB, dispatch=lambda u, j: None, settings=SiteSettings(signup="closed"))
-    status, body = Client(site).json("POST", "/auth/signup", json_body={"email": "a@b.co", "password": PASSWORD})
-    assert status == 403
+    client = Client(site)
+    assert client.json("POST", "/auth/signup", json_body={"email": "a@b.co", "password": PASSWORD})[0] == 403
+    status, headers, _ = client.call("GET", "/signup", query="next=%2Fp%2Fdesk")
+    assert status == 303 and headers["Location"] == "/signin?next=%2Fp%2Fdesk"
+
+
+def test_admins_issue_accounts_with_a_login_name_when_signup_is_closed(tmp_path: Path) -> None:
+    site = make_site(tmp_path, SECRET, web_dir=WEB, dispatch=lambda u, j: None, settings=SiteSettings(signup="closed"))
+    owner = site.accounts.create("owner@example.com", PASSWORD, state="admin")
+    invite = {"username": "Desk-Reviewer", "email": "reviewer@example.com", "password": PASSWORD}
+    visitor = Client(site)
+    assert visitor.json("POST", "/admin/accounts", json_body=invite)[0] == 401
+
+    admin = Client(site)
+    assert admin.json("POST", "/auth/login", json_body={"email": owner.email, "password": PASSWORD})[0] == 200
+    status, result = admin.json("POST", "/admin/accounts", json_body=invite)
+    assert status == 201 and result["account"]["username"] == "desk-reviewer"
+    assert result["account"]["state"] == "approved" and "password" not in result["account"]
+    assert account_id(admin) == owner.id
+    assert admin.json("POST", "/admin/accounts", json_body={**invite, "email": "other@example.com"})[0] == 409
+
+    status, result = visitor.json("POST", "/auth/login", json_body={"identity": "Desk-Reviewer", "password": PASSWORD})
+    assert status == 200 and result["account"]["can_run"] is True
+    assert visitor.json("POST", "/admin/accounts", json_body=invite)[0] == 403
 
 
 def test_signed_out_visitors_get_the_sign_in_page_and_files_only(site) -> None:
