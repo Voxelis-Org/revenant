@@ -1,0 +1,31 @@
+.header-inner a[aria-current="page"] { color: var(--ember); }
+.showcase-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: clamp(16px, 3vw, 30px);
+  margin-bottom: clamp(28px, 5vw, 60px);
+}
+.showcase-card {
+  display: flex;
+  flex-direction: column;
+  overflow: clip;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--panel);
+}
+.showcase-card img { display: block; width: 100%; height: auto; aspect-ratio: 1600 / 898; object-fit: cover; }
+.showcase-copy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: start;
+  gap: 12px;
+  padding: clamp(16px, 3vw, 28px);
+}
+.showcase-copy h2 { margin: 0; font-size: clamp(24px, 3vw, 32px); line-height: 1.15; letter-spacing: -.03em; }
+.showcase-copy p { margin: 0 0 6px; color: var(--soft); font-size: 1rem; }
+.showcase-copy .launch-view { margin-top: auto; }
+
+@media (max-width: 720px) {
+  .showcase-grid { grid-template-columns: minmax(0, 1fr); }
+}

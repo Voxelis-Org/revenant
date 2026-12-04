@@ -103,6 +103,7 @@ def test_stage_demo_copies_only_the_reviewed_files(tmp_path: Path) -> None:
         "3d/viewer.js",
         "_headers",
         "apple-touch-icon.png",
+        "assets/bedroom-diff.png",
         "assets/desk-diff-redacted.jpg",
         "assets/desk-preview.webp",
         "demo.css",
@@ -116,6 +117,8 @@ def test_stage_demo_copies_only_the_reviewed_files(tmp_path: Path) -> None:
         "live/diff.sog",
         "live/regions.json",
         "live/scene.json",
+        "showcase/index.html",
+        "showcase/showcase.css",
     ]
     (tmp_path / "busy").mkdir()
     (tmp_path / "busy" / "x").write_text("x")

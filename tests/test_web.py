@@ -173,7 +173,7 @@ def test_demo_and_its_local_resources_are_served(app) -> None:
 
 
 def test_demo_ships_only_reviewed_media() -> None:
-    """Unreviewed renders and splats of the desk must not be published; the logo is the only other image."""
+    """Only reviewed renders, splats and brand assets belong in the demo."""
     demo = WEB / "demo"
     media = sorted(
         p.relative_to(demo).as_posix()
@@ -183,6 +183,7 @@ def test_demo_ships_only_reviewed_media() -> None:
     assert media == [
         "3d/assets/desk-diff-redacted.splat",
         "apple-touch-icon.png",
+        "assets/bedroom-diff.png",
         "assets/desk-diff-redacted.jpg",
         "assets/desk-preview.webp",
     ]
@@ -199,6 +200,7 @@ def test_logo_and_favicons_on_every_page() -> None:
     pages = {
         WEB / "demo" / "index.html": "./",
         WEB / "demo" / "3d" / "index.html": "../",
+        WEB / "demo" / "showcase" / "index.html": "../",
         WEB / "review" / "index.html": "/demo/",
         WEB / "index.html": "/demo/",
     }
