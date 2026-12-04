@@ -289,7 +289,10 @@ def test_public_viewer_loads_only_relative_scene_files(page_name: str, assets: s
 
 def test_bedroom_viewer_starts_at_the_showcase_check_sheet_camera() -> None:
     html = (HOME / "showcase" / "index.html").read_text()
-    assert 'href="#bedroom"' in html and 'id="bedroom"' in html
+    # both "Open the 3D demo" buttons load their viewer in place, never navigating to the homepage
+    assert set(re.findall(r'data-open-viewer aria-controls="([a-z-]+)"', html)) == {"desk-drawer", "bedroom"}
+    assert 'id="bedroom" data-room-viewer' in html and 'id="desk-drawer" data-room-viewer' in html
+    assert "index.html#desk-drawer" not in html
     assert 'src="../home.js"' in html
     assert set(re.findall(r'data-layer="([a-z]+)"', html)) == {"diff", "before", "after"}
     scene = json.loads((BEDROOM / "scene.json").read_text())

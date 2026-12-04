@@ -13,19 +13,21 @@
   border-radius: 16px;
   background: var(--panel);
 }
-.showcase-card img { display: block; width: 100%; height: auto; aspect-ratio: 1600 / 898; object-fit: cover; }
-.bedroom { margin-bottom: clamp(28px, 5vw, 60px); scroll-margin-top: 16px; }
-.bedroom-preview { position: relative; overflow: hidden; aspect-ratio: 1600 / 898; }
-.room-preview.bedroom-preview { position: absolute; aspect-ratio: auto; }
-.bedroom-preview img {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  width: 200%;
-  height: 200%;
-  object-fit: cover;
-  object-position: right bottom;
-}
+.showcase-preview { position: relative; overflow: hidden; aspect-ratio: 1600 / 898; background: #0b0908; }
+.showcase-preview img, .bedroom-preview img { position: absolute; max-width: none; object-fit: cover; }
+.showcase-room { margin-bottom: clamp(28px, 5vw, 60px); scroll-margin-top: 16px; }
+
+/* Desk: drop the dark, smeared drawer side on the left (source x < 480 of 1746). */
+.desk-card-preview img { left: -37.9%; top: -8.4%; width: 137.9%; height: 130.8%; }
+#desk-drawer .room-preview { left: auto; right: 0; width: 138%; object-position: 100% 25%; }
+
+/* Bedroom: show only the marked diff panel, without the blurry floor on its left and bottom
+   (source x 990-1600, y 452-795 of the 1600 x 898 four-panel image). */
+.bedroom-preview { position: relative; overflow: hidden; }
+.room-preview.bedroom-preview { position: absolute; }
+.bedroom-preview img { left: -162.3%; top: -131.8%; width: 262.3%; height: 261.8%; }
+.bedroom-card-preview .bedroom-preview { position: absolute; inset: 0; }
+
 .showcase-copy {
   display: flex;
   flex: 1;
