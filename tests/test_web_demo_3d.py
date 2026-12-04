@@ -106,6 +106,11 @@ def test_stage_demo_copies_only_the_reviewed_files(tmp_path: Path) -> None:
         "assets/bedroom-diff.png",
         "assets/desk-diff-redacted.jpg",
         "assets/desk-preview.webp",
+        "bedroom/after.sog",
+        "bedroom/before.sog",
+        "bedroom/diff.sog",
+        "bedroom/regions.json",
+        "bedroom/scene.json",
         "demo.css",
         "favicon.ico",
         "favicon.svg",
@@ -245,34 +250,56 @@ def test_regions_json_labels_only_the_known_run(script) -> None:
     assert [r["label"] for r in other["regions"]] == ["Removed object"] * 3 + ["Added object"]
 
 
-# --- the homepage's desk diff (web/demo/index.html, home.js, live/) ------------------------------
+# --- the public desk and bedroom viewers -------------------------------------------------------
 
 HOME = REPO / "web" / "demo"
 ROOM = HOME / "live"
+BEDROOM = HOME / "bedroom"
+VIEWER_PAGES = (("index.html", "./live/"), ("showcase/index.html", "../bedroom/"))
 
 
-def test_homepage_import_map_is_allowed_by_the_cloudflare_csp() -> None:
-    html = (HOME / "index.html").read_text()
+@pytest.mark.parametrize("page_name", [name for name, _ in VIEWER_PAGES])
+def test_public_viewer_import_map_is_allowed_by_the_cloudflare_csp(page_name: str) -> None:
+    html = (HOME / page_name).read_text()
     body = re.search(r'<script type="importmap">(.*?)</script>', html, re.S)
     assert body is not None
     digest = base64.b64encode(hashlib.sha256(body.group(1).encode()).digest()).decode()
     headers = (REPO / "deploy" / "cloudflare" / "_headers").read_text()
-    assert f"'sha256-{digest}'" in headers  # editing the homepage's import map needs a new hash here
+    assert f"'sha256-{digest}'" in headers
 
 
-def test_homepage_viewer_loads_only_relative_room_files() -> None:
+@pytest.mark.parametrize(("page_name", "assets"), VIEWER_PAGES)
+def test_public_viewer_loads_only_relative_scene_files(page_name: str, assets: str) -> None:
+    page_path = HOME / page_name
+    assert f'data-assets="{assets}"' in page_path.read_text()
+    scene_dir = page_path.parent / assets
     js = (HOME / "home.js").read_text()
-    assert 'const ROOM = "./live/";' in js
+    assert "el.stage.dataset.assets" in js
     assert 'from "./3d/navigation.js"' in js
     assert not re.search(r"""fetch\(\s*["'`]/""", js)
-    scene = json.loads((ROOM / "scene.json").read_text())
+    scene = json.loads((scene_dir / "scene.json").read_text())
     assert set(scene["files"]) == {"diff", "before", "after"}
     for entry in scene["files"].values():
-        path = ROOM / entry["file"]
-        assert path.stat().st_size == entry["bytes"]
-        assert path.read_bytes()[:2] == b"PK"  # SOG is a ZIP of meta.json and WebP images
-    # Cloudflare serves files up to 25 MiB; the diff layer loads first, the other two on request
-    assert all(e["bytes"] < 25 << 20 for e in scene["files"].values())
+        path = scene_dir / entry["file"]
+        data = path.read_bytes()
+        assert len(data) == entry["bytes"] < 25 << 20
+        assert data.startswith(b"PK")  # SOG is a ZIP of meta.json and WebP images
+        assert hashlib.sha256(data).hexdigest() == entry["sha256"]
+
+
+def test_bedroom_viewer_starts_at_the_showcase_check_sheet_camera() -> None:
+    html = (HOME / "showcase" / "index.html").read_text()
+    assert 'href="#bedroom"' in html and 'id="bedroom"' in html
+    assert 'src="../home.js"' in html
+    assert set(re.findall(r'data-layer="([a-z]+)"', html)) == {"diff", "before", "after"}
+    scene = json.loads((BEDROOM / "scene.json").read_text())
+    assert (scene["run"]["older_run"], scene["run"]["newer_run"]) == (
+        "20261203-161920-635715",
+        "20261203-161920-dbee36",
+    )
+    assert scene["viewpoints"][0]["image"] == "002620.jpg"
+    assert len(scene["viewpoints"]) >= 3
+    assert len(scene["track"]) >= 20 and all(len(s["p"]) == len(s["look"]) == 3 for s in scene["track"])
 
 
 def test_room_scene_and_regions_are_consistent() -> None:

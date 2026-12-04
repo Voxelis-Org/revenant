@@ -1,0 +1,539 @@
+{
+  "older": "capture-0653-20261203",
+  "newer": "capture-0660-20261203",
+  "units": "scene units of the older commit's solve",
+  "regions": [
+    {
+      "id": 0,
+      "kind": "removed",
+      "label": "Open laptop and tabletop",
+      "note": "The laptop was open in the first capture and shut in the second.",
+      "gaussians": 13564,
+      "centre": [
+        0.0629,
+        -0.9605,
+        4.5306
+      ],
+      "size": [
+        1.4623,
+        2.4385,
+        1.6589
+      ],
+      "box_min": [
+        -0.6683,
+        -2.1797,
+        3.7012
+      ],
+      "box_max": [
+        0.794,
+        0.2588,
+        5.3601
+      ],
+      "named": true
+    },
+    {
+      "id": 1,
+      "kind": "removed",
+      "label": "Unidentified removed region 1",
+      "note": "No object identified in the check sheets; it may be a reconstruction artifact.",
+      "gaussians": 5024,
+      "centre": [
+        1.7846,
+        1.0849,
+        2.3796
+      ],
+      "size": [
+        2.3648,
+        0.9797,
+        1.2301
+      ],
+      "box_min": [
+        0.6022,
+        0.595,
+        1.7646
+      ],
+      "box_max": [
+        2.967,
+        1.5747,
+        2.9947
+      ],
+      "named": false
+    },
+    {
+      "id": 2,
+      "kind": "removed",
+      "label": "Unidentified removed region 2",
+      "note": "No object identified in the check sheets; it may be a reconstruction artifact.",
+      "gaussians": 4307,
+      "centre": [
+        2.0876,
+        2.258,
+        0.8938
+      ],
+      "size": [
+        1.3347,
+        1.6544,
+        1.4005
+      ],
+      "box_min": [
+        1.4203,
+        1.4308,
+        0.1935
+      ],
+      "box_max": [
+        2.755,
+        3.0852,
+        1.594
+      ],
+      "named": false
+    },
+    {
+      "id": 3,
+      "kind": "removed",
+      "label": "Pillows (earlier position)",
+      "note": "Red marks where the pillows were before being rearranged.",
+      "gaussians": 3361,
+      "centre": [
+        -3.8357,
+        0.7497,
+        1.859
+      ],
+      "size": [
+        0.7741,
+        0.8405,
+        1.5001
+      ],
+      "box_min": [
+        -4.2228,
+        0.3294,
+        1.109
+      ],
+      "box_max": [
+        -3.4487,
+        1.1699,
+        2.609
+      ],
+      "named": true
+    },
+    {
+      "id": 4,
+      "kind": "removed",
+      "label": "Unidentified removed region 3",
+      "note": "No object identified in the check sheets; it may be a reconstruction artifact.",
+      "gaussians": 1748,
+      "centre": [
+        -2.04,
+        1.9699,
+        0.7607
+      ],
+      "size": [
+        0.7072,
+        1.5226,
+        2.0278
+      ],
+      "box_min": [
+        -2.3936,
+        1.2086,
+        -0.2532
+      ],
+      "box_max": [
+        -1.6864,
+        2.7312,
+        1.7746
+      ],
+      "named": false
+    },
+    {
+      "id": 5,
+      "kind": "removed",
+      "label": "Bag by the bed",
+      "note": "The bag by the curtain is absent in the later capture.",
+      "gaussians": 1646,
+      "centre": [
+        -4.1649,
+        4.4872,
+        -1.3359
+      ],
+      "size": [
+        0.7074,
+        0.5252,
+        0.6089
+      ],
+      "box_min": [
+        -4.5186,
+        4.2246,
+        -1.6404
+      ],
+      "box_max": [
+        -3.8112,
+        4.7498,
+        -1.0315
+      ],
+      "named": true
+    },
+    {
+      "id": 6,
+      "kind": "removed",
+      "label": "Unidentified removed region 4",
+      "note": "No object identified in the check sheets; it may be a reconstruction artifact.",
+      "gaussians": 645,
+      "centre": [
+        -4.3435,
+        2.5383,
+        -1.3326
+      ],
+      "size": [
+        0.2292,
+        1.1198,
+        1.1345
+      ],
+      "box_min": [
+        -4.4581,
+        1.9784,
+        -1.8998
+      ],
+      "box_max": [
+        -4.2289,
+        3.0982,
+        -0.7653
+      ],
+      "named": false
+    },
+    {
+      "id": 7,
+      "kind": "removed",
+      "label": "Unidentified removed region 5",
+      "note": "No object identified in the check sheets; it may be a reconstruction artifact.",
+      "gaussians": 482,
+      "centre": [
+        -4.1688,
+        3.9807,
+        -2.7856
+      ],
+      "size": [
+        1.0255,
+        0.8059,
+        0.5758
+      ],
+      "box_min": [
+        -4.6816,
+        3.5777,
+        -3.0735
+      ],
+      "box_max": [
+        -3.6561,
+        4.3837,
+        -2.4977
+      ],
+      "named": false
+    },
+    {
+      "id": 8,
+      "kind": "removed",
+      "label": "Unidentified removed region 6",
+      "note": "No object identified in the check sheets; it may be a reconstruction artifact.",
+      "gaussians": 418,
+      "centre": [
+        -3.6503,
+        4.1177,
+        -0.9772
+      ],
+      "size": [
+        0.5578,
+        0.5753,
+        0.441
+      ],
+      "box_min": [
+        -3.9292,
+        3.8301,
+        -1.1977
+      ],
+      "box_max": [
+        -3.3714,
+        4.4054,
+        -0.7567
+      ],
+      "named": false
+    },
+    {
+      "id": 9,
+      "kind": "removed",
+      "label": "Unidentified removed region 7",
+      "note": "No object identified in the check sheets; it may be a reconstruction artifact.",
+      "gaussians": 346,
+      "centre": [
+        -2.5602,
+        2.6291,
+        -3.9192
+      ],
+      "size": [
+        1.0193,
+        0.845,
+        0.6071
+      ],
+      "box_min": [
+        -3.0699,
+        2.2066,
+        -4.2227
+      ],
+      "box_max": [
+        -2.0505,
+        3.0516,
+        -3.6156
+      ],
+      "named": false
+    },
+    {
+      "id": 10,
+      "kind": "removed",
+      "label": "Unidentified removed region 8",
+      "note": "No object identified in the check sheets; it may be a reconstruction artifact.",
+      "gaussians": 344,
+      "centre": [
+        -2.904,
+        2.2489,
+        2.5358
+      ],
+      "size": [
+        0.6975,
+        0.7612,
+        0.9827
+      ],
+      "box_min": [
+        -3.2527,
+        1.8682,
+        2.0445
+      ],
+      "box_max": [
+        -2.5552,
+        2.6295,
+        3.0272
+      ],
+      "named": false
+    },
+    {
+      "id": 11,
+      "kind": "removed",
+      "label": "Unidentified removed region 9",
+      "note": "No object identified in the check sheets; it may be a reconstruction artifact.",
+      "gaussians": 241,
+      "centre": [
+        -2.6327,
+        3.5839,
+        -3.2305
+      ],
+      "size": [
+        1.0117,
+        0.5288,
+        0.3209
+      ],
+      "box_min": [
+        -3.1385,
+        3.3195,
+        -3.3909
+      ],
+      "box_max": [
+        -2.1269,
+        3.8483,
+        -3.0701
+      ],
+      "named": false
+    },
+    {
+      "id": 12,
+      "kind": "added",
+      "label": "Pillows (later position)",
+      "note": "Green marks where the pillows are in the later capture.",
+      "gaussians": 4708,
+      "centre": [
+        -3.8903,
+        2.0911,
+        -0.3611
+      ],
+      "size": [
+        0.5981,
+        2.1587,
+        2.7168
+      ],
+      "box_min": [
+        -4.1894,
+        1.0117,
+        -1.7195
+      ],
+      "box_max": [
+        -3.5913,
+        3.1705,
+        0.9973
+      ],
+      "named": true
+    },
+    {
+      "id": 13,
+      "kind": "added",
+      "label": "Unidentified added region 1",
+      "note": "No object identified in the check sheets; it may be a reconstruction artifact.",
+      "gaussians": 4192,
+      "centre": [
+        1.0965,
+        0.7691,
+        2.9327
+      ],
+      "size": [
+        0.99,
+        1.5426,
+        2.2066
+      ],
+      "box_min": [
+        0.6015,
+        -0.0022,
+        1.8294
+      ],
+      "box_max": [
+        1.5915,
+        1.5404,
+        4.036
+      ],
+      "named": false
+    },
+    {
+      "id": 14,
+      "kind": "added",
+      "label": "Unidentified added region 2",
+      "note": "No object identified in the check sheets; it may be a reconstruction artifact.",
+      "gaussians": 3139,
+      "centre": [
+        0.2493,
+        -0.2252,
+        4.6981
+      ],
+      "size": [
+        1.4194,
+        2.1352,
+        1.3227
+      ],
+      "box_min": [
+        -0.4604,
+        -1.2928,
+        4.0368
+      ],
+      "box_max": [
+        0.959,
+        0.8423,
+        5.3595
+      ],
+      "named": false
+    },
+    {
+      "id": 15,
+      "kind": "added",
+      "label": "Unidentified added region 3",
+      "note": "No object identified in the check sheets; it may be a reconstruction artifact.",
+      "gaussians": 2477,
+      "centre": [
+        0.131,
+        -1.8979,
+        5.2655
+      ],
+      "size": [
+        0.7341,
+        0.834,
+        0.4961
+      ],
+      "box_min": [
+        -0.236,
+        -2.3149,
+        5.0175
+      ],
+      "box_max": [
+        0.498,
+        -1.4809,
+        5.5136
+      ],
+      "named": false
+    },
+    {
+      "id": 16,
+      "kind": "added",
+      "label": "Unidentified added region 4",
+      "note": "No object identified in the check sheets; it may be a reconstruction artifact.",
+      "gaussians": 574,
+      "centre": [
+        -1.8783,
+        1.6038,
+        -4.6275
+      ],
+      "size": [
+        2.132,
+        1.1036,
+        0.7015
+      ],
+      "box_min": [
+        -2.9443,
+        1.052,
+        -4.9783
+      ],
+      "box_max": [
+        -0.8122,
+        2.1556,
+        -4.2767
+      ],
+      "named": false
+    },
+    {
+      "id": 17,
+      "kind": "added",
+      "label": "Unidentified added region 5",
+      "note": "No object identified in the check sheets; it may be a reconstruction artifact.",
+      "gaussians": 484,
+      "centre": [
+        1.015,
+        -0.6478,
+        4.0657
+      ],
+      "size": [
+        0.3381,
+        0.4231,
+        0.4327
+      ],
+      "box_min": [
+        0.846,
+        -0.8593,
+        3.8494
+      ],
+      "box_max": [
+        1.1841,
+        -0.4362,
+        4.2821
+      ],
+      "named": false
+    },
+    {
+      "id": 18,
+      "kind": "added",
+      "label": "Unidentified added region 6",
+      "note": "No object identified in the check sheets; it may be a reconstruction artifact.",
+      "gaussians": 201,
+      "centre": [
+        -1.1413,
+        2.7553,
+        -3.923
+      ],
+      "size": [
+        1.0851,
+        0.3937,
+        0.2807
+      ],
+      "box_min": [
+        -1.6839,
+        2.5585,
+        -4.0634
+      ],
+      "box_max": [
+        -0.5987,
+        2.9522,
+        -3.7827
+      ],
+      "named": false
+    }
+  ]
+}

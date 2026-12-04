@@ -10,7 +10,17 @@
   <link rel="icon" href="../favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="../apple-touch-icon.png">
   <link rel="stylesheet" href="../demo.css">
+  <link rel="stylesheet" href="../home.css">
+  <link rel="stylesheet" href="../3d/navigation.css">
   <link rel="stylesheet" href="./showcase.css">
+  <script type="importmap">
+  { "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/",
+    "@sparkjsdev/spark": "https://cdn.jsdelivr.net/npm/@sparkjsdev/spark@2.4.0/dist/spark.module.min.js"
+  } }
+  </script>
+  <script type="module" src="../home.js"></script>
 </head>
 <body>
   <header class="site-header">
@@ -40,16 +50,81 @@
         </div>
       </article>
 
-      <article class="showcase-card" id="bedroom" aria-labelledby="bedroom-title">
-        <img src="../assets/bedroom-diff.png" width="1600" height="898"
-             alt="Four matched bedroom views. The diff in the bottom right highlights the pillows’ earlier positions in red and later positions in green.">
+      <article class="showcase-card" aria-labelledby="bedroom-title">
+        <div class="bedroom-preview">
+          <img src="../assets/bedroom-diff.png" width="1600" height="898"
+               alt="Bedroom 3D diff. Red highlights the pillows’ earlier positions and green highlights their later positions.">
+        </div>
         <div class="showcase-copy">
           <h2 id="bedroom-title">Bedroom</h2>
-          <p>The pillows were rearranged between the December 3 captures. The top row shows the original photo and the before reconstruction. The bottom row shows the after reconstruction and the diff.</p>
-          <a class="launch-view" href="../assets/bedroom-diff.png">Open the full-size comparison</a>
+          <p>The pillows were rearranged between the December 3 captures. Walk through the bedroom and switch between Diff, Before and After.</p>
+          <a class="launch-view" href="#bedroom">Open the 3D demo</a>
         </div>
       </article>
     </div>
+
+    <section class="room bedroom" id="bedroom" aria-labelledby="room-title">
+      <div class="room-stage" id="stage" data-assets="../bedroom/" aria-label="Bedroom 3D demo">
+        <div class="room-canvas" id="canvas-host"></div>
+        <div class="room-preview bedroom-preview" id="room-preview">
+          <img src="../assets/bedroom-diff.png" width="1600" height="898"
+               alt="The marked bedroom diff shows changes around the pillows and bed.">
+        </div>
+        <div class="room-launch" id="room-launch">
+          <button type="button" class="launch-view" id="load-3d">Load 3D</button>
+          <span>6 MB download</span>
+        </div>
+        <div class="layers" id="layers" role="group" aria-label="Show" hidden>
+          <button type="button" data-layer="diff" aria-pressed="true">Diff</button>
+          <button type="button" data-layer="before" aria-pressed="false">Before</button>
+          <button type="button" data-layer="after" aria-pressed="false">After</button>
+        </div>
+        <div class="room-status" id="status" role="status" hidden>
+          <p id="status-text"></p>
+          <div class="progress"><span id="progress-bar"></span></div>
+        </div>
+        <div class="room-notice" id="notice" hidden>
+          <p id="notice-text" role="alert"></p>
+          <button type="button" id="retry">Retry</button>
+        </div>
+        <p class="room-hint" id="room-hint" hidden>
+          <span class="hint-fine">Drag to orbit · scroll to zoom · <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> to fly</span>
+          <span class="hint-touch">Drag to orbit · pinch to zoom</span>
+        </p>
+      </div>
+
+      <aside class="room-panel">
+        <p class="eyebrow">Real 3D diff</p>
+        <h2 id="room-title">The bedroom</h2>
+        <p class="note">The pillows changed positions. The diff also flags changes near the window and around the bed.</p>
+        <dl class="legend" aria-label="Diff colours">
+          <div><dt><i class="removed"></i> Removed</dt><dd>Gone in the second video.</dd></div>
+          <div><dt><i class="added"></i> Added</dt><dd>Seen only in the second video.</dd></div>
+          <div><dt><i class="unfilmed"></i> Unfilmed</dt><dd>Outside the second video's coverage.</dd></div>
+        </dl>
+        <div id="room-tools" hidden>
+          <h3>Jump to a view</h3>
+          <div class="chips" id="viewpoints"></div>
+          <h3>What changed</h3>
+          <ol class="regions" id="regions"></ol>
+          <details class="more-regions">
+            <summary id="more-summary">Other flagged regions</summary>
+            <ol class="regions" id="regions-more"></ol>
+          </details>
+        </div>
+        <details class="run-details">
+          <summary>Measured run details</summary>
+          <dl>
+            <div><dt>Camera frames solved</dt><dd>207 + 350</dd></div>
+            <div><dt>Judged surface unchanged</dt><dd>86.7%</dd></div>
+            <div><dt>Diff runtime</dt><dd>5 min 19 s</dd></div>
+          </dl>
+          <p>Measured on Modal in the December 3, 2026 wall-refinement comparison of <code>capture-0653-20261203</code> and <code>capture-0660-20261203</code>.</p>
+        </details>
+        <a class="section-link" href="../assets/bedroom-diff.png">View the four-panel comparison</a>
+      </aside>
+    </section>
+    <noscript><p class="noscript">Enable JavaScript to load the 3D viewer.</p></noscript>
   </main>
 
   <footer class="wrap footer">

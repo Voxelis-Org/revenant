@@ -187,8 +187,10 @@ def test_demo_ships_only_reviewed_media() -> None:
         "assets/desk-diff-redacted.jpg",
         "assets/desk-preview.webp",
     ]
-    # the desk diff's SOG viewing copies (scripts/export_home_demo.py)
-    assert sorted(p.name for p in demo.rglob("*.sog")) == ["after.sog", "before.sog", "diff.sog"]
+    # Only the two public viewers' SOG layers are bundled.
+    assert {p.relative_to(demo).as_posix() for p in demo.rglob("*.sog")} == {
+        f"{place}/{layer}.sog" for place in ("live", "bedroom") for layer in ("after", "before", "diff")
+    }
 
 
 def test_logo_and_favicons_on_every_page() -> None:
