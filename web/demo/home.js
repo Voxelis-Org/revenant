@@ -1,10 +1,8 @@
-// The homepage's 3D view of the desk diff (scripts/export_home_demo.py made ./live/).
-// Spark 2.4 draws the SOG viewing copies; ./3d/navigation.js adds Orbit / Walk and the capture
-// path, as in the live viewer. Every reference is relative: the page is also served under /demo/.
+// Public 3D diff viewer. The page supplies the scene directory in data-assets.
+// Spark draws the SOG layers; navigation.js adds Orbit, Walk and the capture path.
 
 import { mountNavigation } from "./3d/navigation.js";
 
-const ROOM = "./live/";
 const LAYERS = { diff: "Diff", before: "Before (first video)", after: "After (second video, aligned)" };
 
 const el = {
@@ -29,6 +27,7 @@ const el = {
 };
 
 const state = { THREE: null, Spark: null, view: null, mesh: null, layer: "diff", token: 0, bytes: new Map(), box: null };
+const assets = new URL(el.stage.dataset.assets, document.baseURI);
 
 const readable = (e) => (e && e.message ? e.message : String(e));
 const fmt = (n) => Number(n).toLocaleString("en-US");
@@ -48,7 +47,7 @@ function fail(text) {
 }
 
 async function json(name) {
-  const res = await fetch(ROOM + name);
+  const res = await fetch(new URL(name, assets));
   if (!res.ok) throw new Error(`${name}: ${res.status} ${res.statusText}`);
   return res.json();
 }
@@ -56,7 +55,7 @@ async function json(name) {
 /** The SOG bytes of one layer, with download progress; kept so switching back is instant. */
 async function download(file, label, token) {
   if (state.bytes.has(file)) return state.bytes.get(file);
-  const res = await fetch(ROOM + file);
+  const res = await fetch(new URL(file, assets));
   if (!res.ok) throw new Error(`${file}: ${res.status} ${res.statusText}`);
   const total = Number(res.headers.get("Content-Length")) || 0;
   const chunks = [];

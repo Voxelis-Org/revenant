@@ -14,6 +14,18 @@
   background: var(--panel);
 }
 .showcase-card img { display: block; width: 100%; height: auto; aspect-ratio: 1600 / 898; object-fit: cover; }
+.bedroom { margin-bottom: clamp(28px, 5vw, 60px); scroll-margin-top: 16px; }
+.bedroom-preview { position: relative; overflow: hidden; aspect-ratio: 1600 / 898; }
+.room-preview.bedroom-preview { position: absolute; aspect-ratio: auto; }
+.bedroom-preview img {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 200%;
+  height: 200%;
+  object-fit: cover;
+  object-position: right bottom;
+}
 .showcase-copy {
   display: flex;
   flex: 1;

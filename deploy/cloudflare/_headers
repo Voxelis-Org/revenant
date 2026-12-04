@@ -11,3 +11,6 @@
 
 /live/*
   Cache-Control: public, max-age=3600
+
+/bedroom/*
+  Cache-Control: public, max-age=3600
